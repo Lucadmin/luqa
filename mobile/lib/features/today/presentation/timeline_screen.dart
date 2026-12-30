@@ -327,47 +327,62 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
             ),
           Divider(height: 1, color: LuqaPalette.of(context).border),
           Expanded(
-            child: state.isLoading
-                ? const _TimelineSkeleton()
-                : state.error != null && state.entries.isEmpty
-                ? _TimelineLoadError(
-                    message: state.error!,
-                    onRetry: _controller.refresh,
-                  )
-                : TimelineView(
-                    key: _timeline,
-                    metrics: _metrics,
-                    entries: state.entries,
-                    sleep: state.sleep,
-                    categories: state.categories,
-              names: ref.watch(personNamesProvider),
-                    draft: draft,
-                    now: _now,
-                    openedAt: _openedAt,
-                    onVisibleDayChanged: _controller.setVisibleDay,
-                    onCreateAt: _controller.beginDraft,
-                    onDraftChanged: _controller.moveDraft,
-                    onOpenEntry: _openEntry,
-                    onReshapeEntry: _reshape,
-                    onOpenSleep: _openSleep,
-                    showEmptyHint: state.entries.isEmpty,
-                    onExpandDraft: () {
-                      final current = ref
-                          .read(timelineControllerProvider)
-                          .draft;
-                      if (current != null) _expandDraft(current);
-                    },
+            child: LayoutBuilder(
+              builder: (context, constraints) => Column(
+                children: [
+                  Expanded(
+                    child: state.isLoading
+                        ? const _TimelineSkeleton()
+                        : state.error != null && state.entries.isEmpty
+                        ? _TimelineLoadError(
+                            message: state.error!,
+                            onRetry: _controller.refresh,
+                          )
+                        : TimelineView(
+                            key: _timeline,
+                            metrics: _metrics,
+                            entries: state.entries,
+                            sleep: state.sleep,
+                            categories: state.categories,
+                            names: ref.watch(personNamesProvider),
+                            draft: draft,
+                            now: _now,
+                            openedAt: _openedAt,
+                            onVisibleDayChanged: _controller.setVisibleDay,
+                            onCreateAt: _controller.beginDraft,
+                            onDraftChanged: _controller.moveDraft,
+                            onOpenEntry: _openEntry,
+                            onReshapeEntry: _reshape,
+                            onOpenSleep: _openSleep,
+                            showEmptyHint: state.entries.isEmpty,
+                            onExpandDraft: () {
+                              final current = ref
+                                  .read(timelineControllerProvider)
+                                  .draft;
+                              if (current != null) _expandDraft(current);
+                            },
+                          ),
                   ),
-          ),
-          if (draft != null)
-            DraftComposer(
-              draft: draft,
-              categories: state.categories,
-              recents: state.recentActivities,
-              error: state.error,
-              onEditTimes: () => _expandDraft(draft),
-              onDelete: draft.isNew ? null : () => _deleteEntry(draft.entryId!),
+                  if (draft != null)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: constraints.maxHeight * 0.7,
+                      ),
+                      child: DraftComposer(
+                        draft: draft,
+                        categories: state.categories,
+                        recents: state.recentActivities,
+                        error: state.error,
+                        onEditTimes: () => _expandDraft(draft),
+                        onDelete: draft.isNew
+                            ? null
+                            : () => _deleteEntry(draft.entryId!),
+                      ),
+                    ),
+                ],
+              ),
             ),
+          ),
         ],
       ),
     );

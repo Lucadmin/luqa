@@ -2,10 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/today/application/timeline_controller.dart';
-import 'package:luqa/features/today/domain/category.dart';
-import 'package:luqa/features/today/application/people_names.dart';
-import 'package:luqa/features/today/presentation/category_picker_sheet.dart';
-import 'package:luqa/features/today/presentation/person_picker_sheet.dart';
+import 'package:luqa/features/today/presentation/widgets/capture_selections.dart';
 import 'package:luqa/features/today/presentation/today_formatters.dart';
 
 /// What the sheet hands back. `delete` is the only outcome that is not a save.
@@ -108,11 +105,6 @@ class _EntryEditorSheetState extends ConsumerState<_EntryEditorSheet> {
 
   Duration get _duration => _end.difference(_start);
 
-  String _peopleLabel(WidgetRef ref) {
-    if (_personIds.isEmpty) return 'Nobody tagged';
-    return ref.read(personNamesProvider)(_personIds);
-  }
-
   bool get _crossesMidnight => _end.day != _start.day;
 
   Future<void> _pickTime({required bool isStart}) async {
@@ -153,24 +145,6 @@ class _EntryEditorSheetState extends ConsumerState<_EntryEditorSheet> {
     });
   }
 
-  Future<void> _pickCategory() async {
-    final selection = await showCategoryPickerSheet(
-      context,
-      selectedId: _categoryId,
-    );
-    if (!mounted || selection == null) return;
-    setState(() => _categoryId = selection.categoryId);
-  }
-
-  Future<void> _pickPeople() async {
-    final chosen = await showPersonPickerSheet(
-      context,
-      selectedIds: _personIds,
-    );
-    if (!mounted || chosen == null) return;
-    setState(() => _personIds = chosen);
-  }
-
   void _save() {
     Navigator.of(context).pop(
       EntryEdit(
@@ -187,118 +161,95 @@ class _EntryEditorSheetState extends ConsumerState<_EntryEditorSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final categories = ref.watch(timelineControllerProvider).categories;
-    Category? selected;
-    for (final category in categories) {
-      if (category.id == _categoryId) selected = category;
-    }
 
     return SafeArea(
       top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(widget.title, style: theme.textTheme.titleLarge),
-                ),
-                if (widget.canDelete)
-                  IconButton(
-                    tooltip: 'Delete entry',
-                    onPressed: () =>
-                        Navigator.of(context).pop(const EntryEdit.deleted()),
-                    icon: const Icon(Icons.delete_outline_rounded),
-                  ),
-              ],
-            ),
-            const SizedBox(height: LuqaSpacing.lg),
-            TextField(
-              key: const ValueKey('editor-description'),
-              controller: _description,
-              autofocus: widget.description.isEmpty,
-              maxLength: 500,
-              textCapitalization: TextCapitalization.sentences,
-              textInputAction: TextInputAction.done,
-              decoration: const InputDecoration(
-                labelText: 'What did you do?',
-                counterText: '',
-              ),
-              onSubmitted: (_) => _save(),
-            ),
-            const SizedBox(height: LuqaSpacing.md),
-            _FieldRow(
-              label: 'Category',
-              value: selected?.name ?? 'No category',
-              leading: selected == null
-                  ? Icon(
-                      Icons.label_outline_rounded,
-                      size: 18,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    )
-                  : DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: Color(selected.colorValue),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const SizedBox.square(dimension: 12),
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      widget.title,
+                      style: theme.textTheme.titleLarge,
                     ),
-              onTap: _pickCategory,
-            ),
-            const SizedBox(height: LuqaSpacing.md),
-            _FieldRow(
-              key: const ValueKey('editor-people'),
-              label: 'With',
-              // Named rather than counted: "Mira, Jonas" is the thing being
-              // recorded, and "2 people" would make the row a lookup.
-              value: _peopleLabel(ref),
-              leading: Icon(
-                Icons.group_outlined,
-                size: 18,
-                color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  if (widget.canDelete)
+                    IconButton(
+                      tooltip: 'Delete entry',
+                      onPressed: () =>
+                          Navigator.of(context).pop(const EntryEdit.deleted()),
+                      icon: const Icon(Icons.delete_outline_rounded),
+                    ),
+                ],
               ),
-              onTap: _pickPeople,
-            ),
-            const SizedBox(height: LuqaSpacing.md),
-            Row(
-              children: [
-                Expanded(
-                  child: _FieldRow(
-                    label: 'Start',
-                    value: clock(_start),
-                    onTap: () => _pickTime(isStart: true),
+              const SizedBox(height: LuqaSpacing.lg),
+              TextField(
+                key: const ValueKey('editor-description'),
+                controller: _description,
+                autofocus: widget.description.isEmpty,
+                maxLength: 500,
+                textCapitalization: TextCapitalization.sentences,
+                textInputAction: TextInputAction.done,
+                decoration: const InputDecoration(
+                  labelText: 'What did you do?',
+                  counterText: '',
+                ),
+                onSubmitted: (_) => _save(),
+              ),
+              const SizedBox(height: LuqaSpacing.md),
+              CaptureSelections(
+                keyPrefix: 'editor',
+                categories: categories,
+                categoryId: _categoryId,
+                personIds: _personIds,
+                onCategoryChanged: (id) => setState(() => _categoryId = id),
+                onPeopleChanged: (ids) => setState(() => _personIds = ids),
+              ),
+              const SizedBox(height: LuqaSpacing.md),
+              Row(
+                children: [
+                  Expanded(
+                    child: _FieldRow(
+                      label: 'Start',
+                      value: clock(_start),
+                      onTap: () => _pickTime(isStart: true),
+                    ),
+                  ),
+                  const SizedBox(width: LuqaSpacing.md),
+                  Expanded(
+                    child: _FieldRow(
+                      label: 'End',
+                      value: clock(_end),
+                      hint: _crossesMidnight ? 'next day' : null,
+                      onTap: () => _pickTime(isStart: false),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: LuqaSpacing.md),
+              Center(
+                child: Text(
+                  compactDuration(_duration),
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
-                const SizedBox(width: LuqaSpacing.md),
-                Expanded(
-                  child: _FieldRow(
-                    label: 'End',
-                    value: clock(_end),
-                    hint: _crossesMidnight ? 'next day' : null,
-                    onTap: () => _pickTime(isStart: false),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: LuqaSpacing.md),
-            Center(
-              child: Text(
-                compactDuration(_duration),
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
               ),
-            ),
-            const SizedBox(height: LuqaSpacing.xl),
-            FilledButton(
-              key: const ValueKey('editor-save-button'),
-              onPressed: _duration > Duration.zero ? _save : null,
-              child: const Text('Save'),
-            ),
-          ],
+              const SizedBox(height: LuqaSpacing.xl),
+              FilledButton(
+                key: const ValueKey('editor-save-button'),
+                onPressed: _duration > Duration.zero ? _save : null,
+                child: const Text('Save'),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -310,15 +261,13 @@ class _FieldRow extends StatelessWidget {
     required this.label,
     required this.value,
     required this.onTap,
-    this.leading,
     this.hint,
-    super.key,
   });
 
   final String label;
   final String value;
   final VoidCallback onTap;
-  final Widget? leading;
+
   final String? hint;
 
   @override
@@ -334,10 +283,6 @@ class _FieldRow extends StatelessWidget {
           decoration: InputDecoration(labelText: label),
           child: Row(
             children: [
-              if (leading != null) ...[
-                leading!,
-                const SizedBox(width: LuqaSpacing.md),
-              ],
               Expanded(
                 child: Text(
                   value,

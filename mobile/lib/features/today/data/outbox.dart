@@ -14,12 +14,14 @@ sealed class TimelineMutation implements PendingMutation {
   /// when they are being told the change did not survive.
   @override
   String describe() => switch (this) {
-    CreateEntry(:final entry) => entry.description.isEmpty
-        ? 'the block you logged at ${_clock(entry.start)}'
-        : '"${entry.description}" at ${_clock(entry.start)}',
-    UpdateEntry(:final patch) => patch.description == null
-        ? 'your edit to a timeline block'
-        : 'your edit to "${patch.description}"',
+    CreateEntry(:final entry) =>
+      entry.description.isEmpty
+          ? 'the block you logged at ${_clock(entry.start)}'
+          : '"${entry.description}" at ${_clock(entry.start)}',
+    UpdateEntry(:final patch) =>
+      patch.description == null
+          ? 'your edit to a timeline block'
+          : 'your edit to "${patch.description}"',
     DeleteEntry() => 'deleting a timeline block',
     CreateCategory(:final category) => 'the category ${category.name}',
   };
@@ -200,6 +202,7 @@ EntryPatch mergePatches(EntryPatch earlier, EntryPatch later) {
         : earlier.clearCategory,
     start: later.start ?? earlier.start,
     end: later.end ?? earlier.end,
+    personIds: later.personIds ?? earlier.personIds,
   );
 }
 
@@ -337,12 +340,14 @@ Map<String, Object?> _categoryToJson(Category value) => {
   'id': value.id,
   'name': value.name,
   'colorValue': value.colorValue,
+  'archived': value.archived,
 };
 
 Category _categoryFromJson(Map<String, Object?> value) => Category(
   id: value['id']! as String,
   name: value['name']! as String,
   colorValue: value['colorValue']! as int,
+  archived: value['archived'] as bool? ?? false,
 );
 
 /// Rewrites every reference to a locally minted id once the server has named
@@ -369,8 +374,10 @@ List<TimelineMutation> remapCategoryId(
             patch: EntryPatch(
               description: patch.description,
               categoryId: to,
+              clearCategory: patch.clearCategory,
               start: patch.start,
               end: patch.end,
+              personIds: patch.personIds,
             ),
             queuedAt: pending.queuedAt,
           ),

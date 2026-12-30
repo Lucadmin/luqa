@@ -140,6 +140,7 @@ class LocalFirstTodayRepository implements TodayRepository {
             clearCategory: patch.clearCategory,
             start: patch.start,
             end: patch.end,
+            personIds: patch.personIds,
           );
     final updated = applyPatch(entry, resolved).copyWith(pendingSync: true);
     await _write(

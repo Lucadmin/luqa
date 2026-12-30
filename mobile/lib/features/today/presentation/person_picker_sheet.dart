@@ -4,6 +4,7 @@ import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/money/presentation/widgets/person_avatar.dart';
 import 'package:luqa/features/people/application/people_controller.dart';
 import 'package:luqa/features/people/domain/person.dart';
+import 'package:luqa/features/today/application/timeline_controller.dart';
 
 /// Who was there.
 ///
@@ -21,9 +22,12 @@ Future<List<String>?> showPersonPickerSheet(
     useRootNavigator: true,
     useSafeArea: true,
     isScrollControlled: true,
-    builder: (context) => FractionallySizedBox(
-      heightFactor: 0.76,
-      child: _PersonPickerSheet(selectedIds: selectedIds),
+    builder: (context) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: FractionallySizedBox(
+        heightFactor: 0.76,
+        child: _PersonPickerSheet(selectedIds: selectedIds),
+      ),
     ),
   );
 }
@@ -52,13 +56,32 @@ class _PersonPickerSheetState extends ConsumerState<_PersonPickerSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final needle = _query.trim().toLowerCase();
-    final people = [
-      for (final person in ref.watch(peopleControllerProvider).listed)
-        if (needle.isEmpty ||
-            person.displayName.toLowerCase().contains(needle) ||
-            person.name.toLowerCase().contains(needle))
-          person,
-    ];
+    // Only explicit timeline tags establish recency, never a relationship,
+    // cadence or an inferred last-seen date on the People side.
+    final recent = <String, DateTime>{};
+    for (final entry in ref.watch(timelineControllerProvider).entries) {
+      for (final id in entry.personIds) {
+        if (recent[id] == null || entry.start.isAfter(recent[id]!)) {
+          recent[id] = entry.start;
+        }
+      }
+    }
+    final people =
+        [
+          for (final person in ref.watch(peopleControllerProvider).listed)
+            if (needle.isEmpty ||
+                person.displayName.toLowerCase().contains(needle) ||
+                person.name.toLowerCase().contains(needle))
+              person,
+        ]..sort((a, b) {
+          final left = recent[a.id];
+          final right = recent[b.id];
+          if (left != null && right != null) return right.compareTo(left);
+          if (left != null) return -1;
+          if (right != null) return 1;
+          final order = a.order.compareTo(b.order);
+          return order != 0 ? order : a.displayName.compareTo(b.displayName);
+        });
 
     return SafeArea(
       top: false,
@@ -75,13 +98,22 @@ class _PersonPickerSheetState extends ConsumerState<_PersonPickerSheet> {
             child: Row(
               children: [
                 Expanded(
-                  child: Text('Who was there', style: theme.textTheme.titleLarge),
+                  child: Text(
+                    'Who was there',
+                    style: theme.textTheme.titleLarge,
+                  ),
                 ),
                 TextButton(
                   key: const ValueKey('person-picker-done'),
-                  onPressed: () =>
-                      Navigator.of(context).pop(_selected.toList(growable: false)),
+                  onPressed: () => Navigator.of(
+                    context,
+                  ).pop(_selected.toList(growable: false)),
                   child: const Text('Done'),
+                ),
+                IconButton(
+                  tooltip: 'Close',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded),
                 ),
               ],
             ),

@@ -18,9 +18,12 @@ Future<CategorySelection?> showCategoryPickerSheet(
     useRootNavigator: true,
     useSafeArea: true,
     isScrollControlled: true,
-    builder: (context) => FractionallySizedBox(
-      heightFactor: 0.76,
-      child: _CategoryPickerSheet(selectedId: selectedId),
+    builder: (context) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: FractionallySizedBox(
+        heightFactor: 0.76,
+        child: _CategoryPickerSheet(selectedId: selectedId),
+      ),
     ),
   );
 }
@@ -65,6 +68,9 @@ class _CategoryPickerSheetState extends ConsumerState<_CategoryPickerSheet> {
     final theme = Theme.of(context);
     final normalized = _query.trim().toLowerCase();
     final filtered = state.categories
+        .where(
+          (category) => !category.archived || category.id == widget.selectedId,
+        )
         .where((category) => category.name.toLowerCase().contains(normalized))
         .toList(growable: false);
     final exact = state.categories.any(
@@ -95,7 +101,7 @@ class _CategoryPickerSheetState extends ConsumerState<_CategoryPickerSheet> {
           padding: const EdgeInsets.symmetric(horizontal: 20),
           child: TextField(
             controller: _searchController,
-            autofocus: true,
+            autofocus: false,
             textInputAction: TextInputAction.search,
             decoration: const InputDecoration(
               labelText: 'Search or create',

@@ -1,4 +1,5 @@
 import 'package:luqa/core/storage/luqa_store.dart';
+import 'package:luqa/core/sync/outbox.dart';
 import 'package:luqa/features/today/data/timeline_local_store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +10,7 @@ import 'package:luqa/features/today/application/timeline_controller.dart';
 import 'package:luqa/features/today/data/remote_today_repository.dart';
 import 'package:luqa/features/today/data/today_providers.dart';
 import 'package:luqa/features/today/data/today_repository.dart';
+import 'package:luqa/features/today/data/outbox.dart';
 import 'package:luqa/features/today/domain/category.dart';
 import 'package:luqa/features/today/domain/time_entry.dart';
 
@@ -25,6 +27,12 @@ class _Stack {
     final remote = RemoteTodayRepository(client: api);
     store = openTestStore();
     local = TimelineLocalStore(namespace: 'user-a', store: store);
+    outbox = SqliteOutbox<TimelineMutation>(
+      key: 'timeline',
+      namespace: 'user-a',
+      decode: TimelineMutation.fromJson,
+      store: store,
+    );
     // Seeded the way a completed sync would have left the device, since reads
     // come from here now rather than from the server.
     _seeded = local.applyEntries(seed, const []);
@@ -43,7 +51,7 @@ class _Stack {
   }
 
   final FakeApi api = FakeApi();
-  final MemoryOutbox outbox = MemoryOutbox();
+  late final Outbox<TimelineMutation> outbox;
   late final LuqaStore store;
   late final TimelineLocalStore local;
   late final Future<void> _seeded;
@@ -223,6 +231,113 @@ void main() {
     expect(stack.state.entries.single.description, 'Editing');
     expect(stack.state.entries.single.pendingSync, isFalse);
     expect(stack.state.pendingWrites, 0);
+  });
+
+  test(
+    'reshaping offline preserves people through persistence and reload',
+    () async {
+      final tagged = _writing.copyWith(personIds: ['mira', 'jonas']);
+      final stack = _Stack(offline: true, seed: [tagged]);
+      addTearDown(stack.dispose);
+      await stack.settle();
+
+      stack.controller.beginReshaping(stack.state.entries.single);
+      expect(stack.state.draft!.personIds, ['mira', 'jonas']);
+      stack.controller.moveDraft(
+        tagged.start,
+        tagged.end!.add(const Duration(minutes: 15)),
+      );
+      expect(await stack.controller.commitDraft(), isTrue);
+      await stack.controller.refresh();
+      await stack.settle();
+      expect(stack.state.entries.single.personIds, ['mira', 'jonas']);
+      expect((await stack.local.entryById(tagged.id))!.personIds, [
+        'mira',
+        'jonas',
+      ]);
+    },
+  );
+
+  test(
+    'people edits survive category resolution, queue folding and reload',
+    () async {
+      final stack = _Stack(offline: true, seed: [_writing]);
+      addTearDown(stack.dispose);
+      await stack.settle();
+      final editing = stack.controller.editEntry(
+        'server-1',
+        const EntryPatch(categoryId: 'work', personIds: ['mira']),
+      );
+      expect(
+        stack.state.entries.single.personIds,
+        ['mira'],
+        reason: 'optimistic tags must match the edit',
+      );
+      await editing;
+      expect((await stack.local.entryById('server-1'))!.personIds, ['mira']);
+      await stack.controller.editEntry(
+        'server-1',
+        const EntryPatch(description: 'Dinner'),
+      );
+      final queued = (await stack.outbox.read())
+          .whereType<UpdateEntry>()
+          .single;
+      expect(queued.patch.personIds, ['mira']);
+      final remapped =
+          remapCategoryId([queued], 'work', 'canonical').single as UpdateEntry;
+      expect(remapped.patch.personIds, ['mira']);
+      await stack.controller.editEntry(
+        'server-1',
+        const EntryPatch(categoryId: 'work', personIds: []),
+      );
+      expect(
+        (await stack.outbox.read())
+            .whereType<UpdateEntry>()
+            .single
+            .patch
+            .personIds,
+        isEmpty,
+      );
+      await stack.controller.refresh();
+      await stack.settle();
+      expect(stack.state.entries.single.personIds, isEmpty);
+    },
+  );
+
+  test('undo offline restores people in the row and durable create', () async {
+    final tagged = _writing.copyWith(personIds: ['mira']);
+    final stack = _Stack(offline: true, seed: [tagged]);
+    addTearDown(stack.dispose);
+    await stack.settle();
+    final removed = await stack.controller.deleteEntry(tagged.id);
+    await stack.controller.restoreEntry(removed!);
+    expect(stack.state.entries.single.personIds, ['mira']);
+    await stack.controller.refresh();
+    await stack.settle();
+    expect(stack.state.entries.single.personIds, ['mira']);
+    expect(
+      (await stack.outbox.read())
+          .whereType<CreateEntry>()
+          .single
+          .entry
+          .personIds,
+      ['mira'],
+    );
+  });
+
+  test('offline people tags reach the server when the create drains', () async {
+    final stack = _Stack(offline: true);
+    addTearDown(stack.dispose);
+    await stack.settle();
+    stack.controller.beginDraft(
+      DateTime(2026, 8, 27, 14),
+      DateTime(2026, 8, 27, 15),
+    );
+    stack.controller.tagDraft(['mira']);
+    await stack.controller.commitDraft();
+    stack.api.offline = false;
+    await stack.container.read(syncEngineProvider.notifier).sync();
+    expect(stack.api.created.single.personIds, ['mira']);
   });
 
   test('categories offered to the picker include the unsent one', () async {

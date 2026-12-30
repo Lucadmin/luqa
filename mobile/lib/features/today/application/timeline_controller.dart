@@ -286,7 +286,10 @@ class TimelineController extends Notifier<TimelineState> {
       state = state.copyWith(
         isLoading: false,
         isRefreshing: false,
-        error: describeNetworkFailure(error, whileDoing: 'loading the timeline'),
+        error: describeNetworkFailure(
+          error,
+          whileDoing: 'loading the timeline',
+        ),
       );
       return;
     }
@@ -380,6 +383,7 @@ class TimelineController extends Notifier<TimelineState> {
         end: entry.end!,
         description: entry.description,
         categoryId: entry.categoryId,
+        personIds: entry.personIds,
       ),
       clearError: true,
     );
@@ -551,6 +555,7 @@ class TimelineController extends Notifier<TimelineState> {
           categoryId: entry.categoryId,
           start: entry.start,
           end: entry.end,
+          personIds: entry.personIds,
         ),
       );
       if (!ref.mounted) return;
@@ -664,6 +669,7 @@ class TimelineController extends Notifier<TimelineState> {
           clearCategory: patch.clearCategory,
           start: patch.start,
           end: patch.end,
+          personIds: patch.personIds,
         )
       else
         entry,

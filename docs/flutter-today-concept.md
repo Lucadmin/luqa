@@ -76,6 +76,14 @@ inside nested generic cards.
   entry flow without forcing the user back to the top of the screen.
 - Recently used categories and descriptions are suggestions, never silently
   committed defaults.
+- The docked composer exposes Category and With without opening the full entry
+  editor. Frequent active category shortcuts lead to a searchable full picker;
+  people support searchable multi-selection, recent tags and direct removal.
+- The modal editor uses the same category/people capture behavior. Text and
+  times survive picker cancellation, selection and switching editing surfaces.
+- Category describes the activity; people describe the company. The agreed
+  personal taxonomy and non-destructive transition are documented in
+  [Time tracking categories](time-tracking-categories.md).
 
 ## Active timer state
 

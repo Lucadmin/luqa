@@ -28,7 +28,7 @@ class TimelineLocalStore {
     final db = await _db;
     final rows = await db.query(
       'timeline_category',
-      where: 'namespace = ? AND removed = 0 AND archived = 0',
+      where: 'namespace = ? AND removed = 0',
       whereArgs: [namespace],
       orderBy: 'name ASC',
     );
@@ -38,6 +38,7 @@ class TimelineLocalStore {
           id: row['id']! as String,
           name: row['name']! as String,
           colorValue: row['color']! as int,
+          archived: row['archived'] == 1,
         ),
     ];
   }
@@ -119,7 +120,7 @@ class TimelineLocalStore {
   Future<void> putCategory(
     Category category, {
     bool pending = true,
-    bool archived = false,
+    bool? archived,
     DatabaseExecutor? txn,
   }) async {
     final db = txn ?? await _db;
@@ -128,7 +129,7 @@ class TimelineLocalStore {
       'id': category.id,
       'name': category.name,
       'color': category.colorValue,
-      'archived': archived ? 1 : 0,
+      'archived': (archived ?? category.archived) ? 1 : 0,
       'pending': pending ? 1 : 0,
       'removed': 0,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
@@ -153,10 +154,7 @@ class TimelineLocalStore {
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
-  Future<void> putSleep(
-    SleepEntry sleep, {
-    DatabaseExecutor? txn,
-  }) async {
+  Future<void> putSleep(SleepEntry sleep, {DatabaseExecutor? txn}) async {
     final db = txn ?? await _db;
     await db.insert('timeline_sleep', {
       'namespace': namespace,
@@ -254,7 +252,7 @@ class TimelineLocalStore {
         await putCategory(
           category,
           pending: false,
-          archived: archived.contains(category.id),
+          archived: category.archived || archived.contains(category.id),
           txn: txn,
         );
       }

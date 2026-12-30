@@ -64,6 +64,7 @@ class FakeApi implements LuqaApi {
       startTime: start,
       endTime: end,
       source_: api.EntrySource.APP,
+      personIds: personIds,
     );
     created.add(entry);
     entries.add(
@@ -73,6 +74,7 @@ class FakeApi implements LuqaApi {
         categoryId: entry.categoryId,
         start: entry.startTime.toLocal(),
         end: entry.endTime?.toLocal(),
+        personIds: entry.personIds,
       ),
     );
     return entry;
@@ -119,6 +121,8 @@ class FakeApi implements LuqaApi {
       end: patch.endTime.isPresent
           ? patch.endTime.value?.toLocal()
           : existing?.end,
+      personIds:
+          patch.personIds.orElse(null) ?? existing?.personIds ?? const [],
     );
     if (index != -1) entries[index] = updated;
     return api.TimeEntry(
@@ -128,6 +132,7 @@ class FakeApi implements LuqaApi {
       startTime: updated.start.toUtc(),
       endTime: updated.end?.toUtc(),
       source_: api.EntrySource.APP,
+      personIds: updated.personIds,
     );
   }
 
@@ -149,6 +154,7 @@ class FakeApi implements LuqaApi {
           startTime: entry.start.toUtc(),
           endTime: entry.end?.toUtc(),
           source_: api.EntrySource.APP,
+          personIds: entry.personIds,
         ),
     ];
   }

@@ -338,6 +338,18 @@ spacing and dividers instead of a card per row.
   list rows, not a cloud of pills or a generic recommendation card.
 - The single filled sheet action is `Add entry` or `Save changes`. Category
   selection and spatial timeline adjustment use progressive disclosure.
+- Category and `With` are directly available in both the docked timeline
+  composer and modal editor. Selected people are named and individually
+  removable; no tags never means alone.
+- Category shortcuts expose a few frequent active choices, not the whole list.
+  The full picker is searchable without automatically opening the keyboard.
+  Archived identities continue to label history but are not new-entry choices.
+- People selection is multi-select, with recently tagged people surfaced before
+  the full searchable list. Cancelling preserves the draft and its text.
+- Activity categories and people are independent dimensions. Luca's agreed
+  taxonomy and historical transition are in `docs/time-tracking-categories.md`;
+  it distinguishes hobbies/social time, media consumption and rest without a
+  compulsory quality rating.
 
 ### Abandoned writes
 

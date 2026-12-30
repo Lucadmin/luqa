@@ -47,6 +47,7 @@ class SyncEngine extends Notifier<SyncState> with SyncQueue<TimelineMutation> {
             categoryId: entry.categoryId,
             start: entry.start,
             end: entry.end,
+            personIds: entry.personIds,
           ),
         );
         await _store?.settle('timeline_entry', entry.id);

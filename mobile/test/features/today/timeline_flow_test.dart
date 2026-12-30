@@ -51,7 +51,10 @@ void main() {
     await tapTimelineAt(tester, const Offset(220, 470));
     final first = _draftStart(tester);
 
-    await tapTimelineAt(tester, const Offset(220, 420));
+    // Capture now has explicit category and people controls. Tap inside the
+    // remaining grid, not the docked form below its resized viewport.
+    final gridHeight = tester.getSize(find.byType(TimelineView)).height;
+    await tapTimelineAt(tester, Offset(220, gridHeight * 0.5));
 
     expect(find.byType(DraftComposer), findsOneWidget);
     expect(_draftStart(tester), isNot(first));

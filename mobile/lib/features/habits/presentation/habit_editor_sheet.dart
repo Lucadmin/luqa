@@ -48,7 +48,8 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
   late HabitGoalPeriod _goalPeriod =
       widget.habit?.goalPeriod ?? HabitGoalPeriod.day;
   late int _targetCount = widget.habit?.targetCount ?? 3;
-  late int _targetMinutes = ((widget.habit?.targetSeconds ?? 1800) / 60).round();
+  late int _targetMinutes = ((widget.habit?.targetSeconds ?? 1800) / 60)
+      .round();
   late String? _categoryId = widget.habit?.categoryId;
   late HabitScheduleType _scheduleType =
       widget.habit?.scheduleType ?? HabitScheduleType.daily;
@@ -319,8 +320,9 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
 
   /// The quota schedules share one segment; which period it means is chosen
   /// underneath rather than by adding three more buttons to a row of four.
-  HabitScheduleType get _visibleSchedule =>
-      _scheduleType.isPeriodQuota ? HabitScheduleType.timesPerWeek : _scheduleType;
+  HabitScheduleType get _visibleSchedule => _scheduleType.isPeriodQuota
+      ? HabitScheduleType.timesPerWeek
+      : _scheduleType;
 
   List<Widget> _goalFields() {
     switch (_goalType) {
@@ -452,11 +454,12 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
           const SizedBox(height: LuqaSpacing.md),
           HabitStepper(
             value: _timesPerPeriod,
-            label: '$_timesPerPeriod× ${switch (_scheduleType) {
-              HabitScheduleType.timesPerMonth => 'a month',
-              HabitScheduleType.timesPerYear => 'a year',
-              _ => 'a week',
-            }}',
+            label:
+                '$_timesPerPeriod× ${switch (_scheduleType) {
+                  HabitScheduleType.timesPerMonth => 'a month',
+                  HabitScheduleType.timesPerYear => 'a year',
+                  _ => 'a week',
+                }}',
             max: 366,
             onChanged: (value) => setState(() => _timesPerPeriod = value),
           ),
@@ -498,7 +501,11 @@ class _CategoryLink extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final categories = ref.watch(timelineControllerProvider).categories;
+    final categories = ref
+        .watch(timelineControllerProvider)
+        .categories
+        .where((category) => !category.archived || category.id == categoryId)
+        .toList(growable: false);
 
     return Wrap(
       spacing: LuqaSpacing.sm,

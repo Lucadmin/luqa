@@ -41,13 +41,15 @@ void main() {
     },
   );
 
-  test('loadCategories drops archived categories', () async {
+  test('loadCategories retains archive state for historical labels', () async {
     final repository = RemoteTodayRepository(client: FakeLuqaApi());
 
     final categories = await repository.loadCategories();
 
-    expect(categories.map((value) => value.name), ['Thesis']);
-    expect(categories.single.colorValue, 0xFF6543E8);
+    expect(categories.map((value) => value.name), ['Thesis', 'Old']);
+    expect(categories.first.colorValue, 0xFF6543E8);
+    expect(categories.first.archived, isFalse);
+    expect(categories.last.archived, isTrue);
   });
 
   test('a patch only sends the fields it actually changes', () async {

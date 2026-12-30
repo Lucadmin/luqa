@@ -22,7 +22,6 @@ class RemoteTodayRepository implements TodayRepository {
   @override
   Future<List<Category>> loadCategories() async {
     final categories = (await client.listCategories())
-        .where((category) => !category.archived)
         .map(categoryFromApi)
         .toList(growable: false);
     return categories;
@@ -46,9 +45,7 @@ class RemoteTodayRepository implements TodayRepository {
     try {
       // Sleep is attributed to the day it wakes up in, so a session that began
       // the evening before still belongs to this window.
-      sleep.addAll(
-        (await client.listSleepEntries(from, to)).map(sleepFromApi),
-      );
+      sleep.addAll((await client.listSleepEntries(from, to)).map(sleepFromApi));
       sleep.sort((left, right) => left.start.compareTo(right.start));
     } on Object {
       // Leave the day without sleep bands rather than without a timeline.
@@ -129,6 +126,7 @@ Category categoryFromApi(api.Category value) => Category(
   id: value.id,
   name: value.name,
   colorValue: _colorValue(value.color),
+  archived: value.archived,
 );
 
 TimeEntry entryFromApi(api.TimeEntry value) => TimeEntry(
@@ -180,11 +178,6 @@ int _colorValue(String value) {
   final parsed = int.tryParse(hex, radix: 16);
   return parsed == null ? 0xFF6543E8 : 0xFF000000 | parsed;
 }
-
-
-
-
-
 
 Map<String, Object?> sleepToJson(SleepEntry value) => {
   'id': value.id,
