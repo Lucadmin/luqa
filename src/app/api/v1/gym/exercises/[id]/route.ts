@@ -7,7 +7,13 @@ import {
   mobileJson,
   readJson,
 } from "@/lib/mobile-api-response";
-import { exerciseUsage, mergeExercises, toExerciseDTO } from "@/lib/server/gym";
+import {
+  claimMergedName,
+  exerciseUsage,
+  mergeExercises,
+  toExerciseDTO,
+  touchSessionsUsing,
+} from "@/lib/server/gym";
 import { authenticateMobileRequest } from "@/lib/server/mobile-auth";
 import { reviveExercises } from "@/lib/server/tombstones";
 import { updateExerciseSchema } from "@/lib/validations";
@@ -57,6 +63,11 @@ export async function PATCH(
     // onto one would fail against a row nobody can see. Bringing it back
     // first turns that into the ordinary clash below, which merges.
     await reviveExercises(mobileSession.userId, [input.name]);
+    const swallowedBy = await claimMergedName(
+      mobileSession.userId,
+      id,
+      input.name,
+    );
 
     const clash = (
       await db.exercise.findMany({
@@ -65,7 +76,9 @@ export async function PATCH(
       })
     ).find(
       (other) =>
-        other.id !== id && exerciseKey(other.name) === exerciseKey(input.name!),
+        other.id !== id &&
+        (other.id === swallowedBy ||
+          exerciseKey(other.name) === exerciseKey(input.name!)),
     );
 
     if (clash) {
@@ -90,6 +103,9 @@ export async function PATCH(
         : {}),
     },
   });
+  if (input.name !== undefined && input.name !== exercise.name) {
+    await touchSessionsUsing(mobileSession.userId, id);
+  }
 
   const usage = await exerciseUsage(mobileSession.userId);
   return mobileJson({

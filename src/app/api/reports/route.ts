@@ -3,7 +3,7 @@ import { getUserId } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { toCategoryDTO } from "@/lib/serializers";
 import { buildSleepReport } from "@/lib/sleep";
-import { isoDateKey } from "@/lib/time";
+import { zonedLogicalDay } from "@/lib/zoned-day";
 
 // GET /api/reports?from=ISO&to=ISO
 // Daily totals + per-category breakdown for a date range.
@@ -60,9 +60,8 @@ export async function GET(request: Request) {
     totalMinutes += mins;
 
     // Shift by the user's cutoff so early-morning entries count to the previous
-    // calendar day. Server runs UTC; this is approximate for non-UTC timezones
-    // (pre-existing limitation) but correct for the common case.
-    const dayKey = isoDateKey(new Date(e.startTime.getTime() - dayStartHour * 3_600_000));
+    // calendar day, on the owner's clock.
+    const dayKey = zonedLogicalDay(e.startTime, dayStartHour);
     dailyTotals[dayKey] = (dailyTotals[dayKey] ?? 0) + mins;
 
     const catKey = e.categoryId ?? "__none__";

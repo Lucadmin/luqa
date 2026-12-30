@@ -23,6 +23,7 @@ import {
 import type { HabitGoalPeriod } from "@/lib/types";
 import { toHabitDTO } from "@/lib/serializers";
 import type { HabitDayDTO } from "@/lib/types";
+import { zonedDateKey, zonedDayStart } from "@/lib/zoned-day";
 
 export function habitSchedule(h: Habit): HabitSchedule {
   return {
@@ -32,7 +33,9 @@ export function habitSchedule(h: Habit): HabitSchedule {
     intervalDays: h.intervalDays,
     intervalFromLastDone: h.intervalFromLastDone,
     timesPerPeriod: h.timesPerPeriod,
-    anchorDate: h.anchorDate,
+    // Without an anchor the schedule counts from the day the habit was made,
+    // which has to be read off the owner's calendar, not the server's.
+    anchorDate: h.anchorDate ?? zonedDateKey(h.createdAt),
     dates: h.dates,
     excludedDates: h.excludedDates,
     createdAt: h.createdAt.toISOString(),
@@ -48,16 +51,12 @@ export function habitGoal(h: Habit): HabitGoal {
   };
 }
 
-/**
- * UTC window for a logical day, bucketed by entry start time (mirrors the
- * reports route). Server runs UTC; this is exact for UTC users and a known
- * approximation otherwise.
- */
+/** The logical day's window on the owner's clock, bucketed by entry start. */
 export function dayWindow(dateKey: string, dayStartHour: number): [Date, Date] {
-  const start = new Date(`${dateKey}T00:00:00.000Z`);
-  start.setUTCHours(dayStartHour, 0, 0, 0);
-  const end = new Date(start.getTime() + 24 * 3_600_000);
-  return [start, end];
+  return [
+    zonedDayStart(dateKey, dayStartHour),
+    zonedDayStart(addDays(dateKey, 1), dayStartHour),
+  ];
 }
 
 /** Map a TIME goal period to a schedule type for periodRange(). */

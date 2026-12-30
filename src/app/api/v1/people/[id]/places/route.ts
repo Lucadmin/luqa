@@ -51,20 +51,25 @@ export const POST = moneyRoute<[Params]>(
     const data = placeWriteData(d, chosen);
 
     const person = await writeChild(id, async (tx) => {
+      // A create replayed after a lost response finds its own row, and must
+      // not say again what it said then: another place may have been made
+      // primary since.
+      if (d.id) {
+        const landed = await tx.personPlace.findUnique({
+          where: { id: d.id },
+          select: { id: true },
+        });
+        if (landed) return;
+      }
+
       const count = await tx.personPlace.count({ where: { personId: id } });
       // The first place is primary whether or not anybody asked: a person with
       // exactly one city and no primary has no answer to "where are they".
       const isPrimary = d.isPrimary || count === 0;
 
-      const place = d.id
-        ? await tx.personPlace.upsert({
-            where: { id: d.id },
-            create: { id: d.id, personId: id, ...data, isPrimary },
-            update: {},
-          })
-        : await tx.personPlace.create({
-            data: { personId: id, ...data, isPrimary },
-          });
+      const place = await tx.personPlace.create({
+        data: { ...(d.id ? { id: d.id } : {}), personId: id, ...data, isPrimary },
+      });
 
       if (isPrimary) await demoteOtherPrimaries(tx, id, place.id);
     });

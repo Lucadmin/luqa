@@ -1,4 +1,3 @@
-import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { invalidInput, invalidJson, mobileJson } from "@/lib/mobile-api-response";
 import { toPersonDTO } from "@/lib/serializers";
@@ -8,12 +7,7 @@ import {
   readJson,
   rejected,
 } from "@/lib/server/money-routes";
-import {
-  deletePerson,
-  findPerson,
-  profileUpdateData,
-  updatePersonRow,
-} from "@/lib/server/people";
+import { deletePerson, findPerson, updatePerson } from "@/lib/server/people";
 import { updatePersonSchema } from "@/lib/validations";
 
 type Params = { params: Promise<{ id: string }> };
@@ -46,49 +40,10 @@ export const PATCH = moneyRoute<[Params]>(
     }
     const parsed = updatePersonSchema.safeParse(body);
     if (!parsed.success) return invalidInput(parsed.error.flatten());
-    const d = parsed.data;
 
-    if (d.name !== undefined && d.name !== existing.name) {
-      const taken = await db.person.findFirst({
-        where: { userId: session.userId, name: d.name, id: { not: id } },
-        select: { id: true },
-      });
-      if (taken) return rejected(`You already have someone called ${d.name}`);
-    }
-
-    const data: Prisma.PersonUpdateInput = { ...profileUpdateData(d) };
-    if (d.name !== undefined) data.name = d.name;
-    if (d.color !== undefined) data.color = d.color;
-    if (d.emoji !== undefined) data.emoji = d.emoji ?? null;
-    if (d.defaultPercent !== undefined) {
-      data.defaultPercent = d.defaultPercent ?? null;
-    }
-    if (d.order !== undefined) data.order = d.order;
-    if (d.archived !== undefined) {
-      data.archivedAt = d.archived ? new Date() : null;
-    }
-    if (d.connections !== undefined) {
-      const relatedIds = d.connections.map((connection) => connection.personId);
-      if (relatedIds.includes(id)) {
-        return rejected("A person cannot be connected to themselves");
-      }
-      if (new Set(relatedIds).size !== relatedIds.length) {
-        return rejected("A person can only be connected once");
-      }
-      const owned = await db.person.count({
-        where: {
-          userId: session.userId,
-          deletedAt: null,
-          id: { in: relatedIds },
-        },
-      });
-      if (owned !== relatedIds.length) {
-        return rejected("Every connection must point to one of your people");
-      }
-      data.connections = d.connections;
-    }
-
-    return mobileJson({ person: await updatePersonRow(id, data) });
+    const result = await updatePerson(session.userId, existing, parsed.data);
+    if (!result.ok) return rejected(result.error);
+    return mobileJson({ person: result.person });
   },
 );
 

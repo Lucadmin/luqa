@@ -40,7 +40,12 @@ export async function POST(request: Request) {
   const d = parsed.data;
 
   const revived = await reviveDeletedGymLocation(userId, d.code);
-  if (revived) return NextResponse.json({ location: revived }, { status: 201 });
+  if (revived) {
+    return NextResponse.json(
+      { location: toGymLocationDTO(revived) },
+      { status: 201 },
+    );
+  }
 
   const existing = await db.gymLocation.findFirst({
     where: { userId, code: d.code },

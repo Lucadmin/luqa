@@ -1,7 +1,9 @@
 import type { Prisma } from "@/generated/prisma/client";
-import { type DbTransaction, db } from "@/lib/db";
+import { type DbTransaction, db, dbWithDeleted } from "@/lib/db";
+import { isUntouched, retryOnRace, sameFields } from "@/lib/replay";
 import { toPersonDTO } from "@/lib/serializers";
 import type { PersonDTO } from "@/lib/types";
+import type { UpdatePersonInput } from "@/lib/validations";
 export { profileUpdateData } from "@/lib/person-profile";
 import {
   type PersonProfilePatch,
@@ -9,7 +11,11 @@ import {
   touchData,
 } from "@/lib/person-profile";
 import { claimMoneyId } from "@/lib/server/money";
-import { reviveDeletedPerson } from "@/lib/server/tombstones";
+import {
+  livingPeople,
+  releaseDeletedName,
+  reviveDeletedPerson,
+} from "@/lib/server/tombstones";
 
 /**
  * Everything that writes a person, in one place.
@@ -114,6 +120,71 @@ export async function updatePersonRow(
   return toPersonDTO(person);
 }
 
+/**
+ * Identity and profile in one write, with everything left out left alone.
+ *
+ * One implementation for the People tab, Money's split-defaults editor and the
+ * browser: a rename is a rename whichever screen it was typed on.
+ */
+export async function updatePerson(
+  userId: string,
+  existing: { id: string; name: string },
+  d: UpdatePersonInput,
+): Promise<
+  | { ok: true; person: PersonDTO }
+  | { ok: false; error: string; conflict?: boolean }
+> {
+  const { id } = existing;
+  if (d.name !== undefined && d.name !== existing.name) {
+    const taken = await db.person.findFirst({
+      where: { userId, name: d.name, id: { not: id } },
+      select: { id: true },
+    });
+    if (taken) {
+      return {
+        ok: false,
+        error: `You already have someone called ${d.name}`,
+        conflict: true,
+      };
+    }
+    await releaseDeletedName("person", userId, d.name);
+  }
+
+  const data: Prisma.PersonUpdateInput = {
+    ...profileUpdateData(d),
+    name: d.name,
+    color: d.color,
+    emoji: d.emoji,
+    defaultPercent: d.defaultPercent,
+    order: d.order,
+  };
+  if (d.archived !== undefined) {
+    data.archivedAt = d.archived ? new Date() : null;
+  }
+  if (d.connections !== undefined) {
+    const relatedIds = d.connections.map((connection) => connection.personId);
+    if (relatedIds.includes(id)) {
+      return { ok: false, error: "A person cannot be connected to themselves" };
+    }
+    if (new Set(relatedIds).size !== relatedIds.length) {
+      return { ok: false, error: "A person can only be connected once" };
+    }
+    // Somebody deleted on another device drops out of the list; the rest of
+    // the edit is not lost over them.
+    const living = await livingPeople(userId, relatedIds);
+    if (!living) {
+      return {
+        ok: false,
+        error: "Every connection must point to one of your people",
+      };
+    }
+    data.connections = d.connections.filter((connection) =>
+      living.includes(connection.personId),
+    );
+  }
+  return { ok: true, person: await updatePersonRow(id, data) };
+}
+
 /** Records that they were actually seen. Separate from the general PATCH
  *  because it is the write the person screen makes most often, and because a
  *  replayed "saw them on Tuesday" must not be able to move the date backwards
@@ -181,12 +252,34 @@ export async function deletePerson(
   ]);
 
   if (shares + paid + settlements === 0) {
-    await db.$transaction([
-      // Pure join rows with no history worth keeping, and the one reference a
-      // deleted person can still leave dangling.
-      db.groupMember.deleteMany({ where: { personId: id } }),
-      db.person.update({ where: { id }, data: { deletedAt: new Date() } }),
-    ]);
+    await db.$transaction(async (tx) => {
+      const now = new Date();
+      // Membership and connections ride inside other rows on the wire. Those
+      // rows have to look changed, or every other device keeps a group with a
+      // stranger in it.
+      await tx.personGroup.updateMany({
+        where: { userId, members: { some: { personId: id } } },
+        data: { updatedAt: now },
+      });
+      await tx.groupMember.deleteMany({ where: { personId: id } });
+
+      const connected = await tx.person.findMany({
+        where: { userId, connections: { array_contains: [{ personId: id }] } },
+        select: { id: true, connections: true },
+      });
+      for (const other of connected) {
+        const links = other.connections as { personId?: unknown }[];
+        await tx.person.update({
+          where: { id: other.id },
+          data: {
+            connections: links.filter(
+              (link) => link.personId !== id,
+            ) as Prisma.InputJsonArray,
+          },
+        });
+      }
+      await tx.person.update({ where: { id }, data: { deletedAt: now } });
+    });
     return { kind: "gone" };
   }
 
@@ -222,52 +315,62 @@ export interface CreatePersonInput extends PersonProfilePatch {
  *    unique key.
  *
  * In the converging cases the profile already on the row is left untouched: a
- * create replayed from a queue must never blank out notes written since.
+ * create replayed from a queue must never blank out notes written since. Two
+ * exceptions: a row nothing has happened to since it was created, where the
+ * payload may carry an edit the phone folded in (see `replay.ts`), and a
+ * deleted person being added again, who takes what was just typed.
  */
 export async function createPerson(
   userId: string,
   input: CreatePersonInput,
 ): Promise<{ person: PersonDTO; created: boolean }> {
-  const claim = await claimMoneyId(userId, input.id, (candidate) =>
-    db.person.findUnique({
-      where: { id: candidate },
-      include: personInclude,
-    }),
-  );
-  if (claim.kind === "replay") {
-    return { person: toPersonDTO(claim.row), created: false };
-  }
+  return retryOnRace(async () => {
+    const claim = await claimMoneyId(userId, input.id, (candidate) =>
+      dbWithDeleted.person.findUnique({
+        where: { id: candidate },
+        include: personInclude,
+      }),
+    );
+    if (claim.kind === "replay") {
+      const stored = toPersonDTO(claim.row);
+      if (!isUntouched(claim.row) || sameFields({ ...stored }, { ...input })) {
+        return { person: stored, created: false };
+      }
+      const saved = await updatePerson(userId, claim.row, input);
+      return { person: saved.ok ? saved.person : stored, created: false };
+    }
 
-  const existing = await db.person.findFirst({
-    where: { userId, name: input.name },
-    include: personInclude,
-  });
-  if (existing) return { person: toPersonDTO(existing), created: false };
-
-  const revived = await reviveDeletedPerson(userId, input.name);
-  if (revived) {
-    const withProfile = await db.person.findUniqueOrThrow({
-      where: { id: revived.id },
+    const existing = await db.person.findFirst({
+      where: { userId, name: input.name },
       include: personInclude,
     });
-    return { person: toPersonDTO(withProfile), created: false };
-  }
+    if (existing) return { person: toPersonDTO(existing), created: false };
 
-  // New people go to the end of the arranged order rather than the top: the
-  // list the owner built is not reshuffled by an addition.
-  const count = await db.person.count({ where: { userId } });
-  const person = await db.person.create({
-    data: {
-      ...(claim.id ? { id: claim.id } : {}),
-      userId,
-      name: input.name,
-      ...(input.color ? { color: input.color } : {}),
-      emoji: input.emoji ?? null,
-      defaultPercent: input.defaultPercent ?? null,
-      order: count,
-      ...profileUpdateData(input),
-    },
-    include: personInclude,
+    const revived = await reviveDeletedPerson(userId, input);
+    if (revived) {
+      const withProfile = await db.person.findUniqueOrThrow({
+        where: { id: revived.id },
+        include: personInclude,
+      });
+      return { person: toPersonDTO(withProfile), created: false };
+    }
+
+    // New people go to the end of the arranged order rather than the top: the
+    // list the owner built is not reshuffled by an addition.
+    const count = await db.person.count({ where: { userId } });
+    const person = await db.person.create({
+      data: {
+        ...(claim.id ? { id: claim.id } : {}),
+        userId,
+        name: input.name,
+        ...(input.color ? { color: input.color } : {}),
+        emoji: input.emoji ?? null,
+        defaultPercent: input.defaultPercent ?? null,
+        order: count,
+        ...profileUpdateData(input),
+      },
+      include: personInclude,
+    });
+    return { person: toPersonDTO(person), created: true };
   });
-  return { person: toPersonDTO(person), created: true };
 }

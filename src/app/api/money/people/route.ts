@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { getUserId } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { toPersonDTO } from "@/lib/serializers";
+import { createPerson } from "@/lib/server/people";
 import { createPersonSchema } from "@/lib/validations";
-import { reviveDeletedPerson } from "@/lib/server/tombstones";
 
 // GET /api/money/people — everyone, archived included, in display order.
 export async function GET() {
@@ -39,9 +39,7 @@ export async function POST(request: Request) {
   }
   const d = parsed.data;
 
-  const revived = await reviveDeletedPerson(userId, d.name);
-  if (revived) return NextResponse.json({ person: revived }, { status: 201 });
-
+  // A phone adopts someone who is already there; the browser refuses them.
   const taken = await db.person.findFirst({
     where: { userId, name: d.name },
     select: { id: true },
@@ -53,18 +51,6 @@ export async function POST(request: Request) {
     );
   }
 
-  const count = await db.person.count({ where: { userId } });
-
-  const person = await db.person.create({
-    data: {
-      userId,
-      name: d.name,
-      color: d.color ?? "#6366f1",
-      emoji: d.emoji ?? null,
-      defaultPercent: d.defaultPercent ?? null,
-      order: count,
-    },
-  });
-
-  return NextResponse.json({ person: toPersonDTO(person) }, { status: 201 });
+  const { person } = await createPerson(userId, d);
+  return NextResponse.json({ person }, { status: 201 });
 }

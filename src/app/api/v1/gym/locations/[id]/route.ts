@@ -8,6 +8,7 @@ import {
 } from "@/lib/mobile-api-response";
 import { toGymLocationDTO } from "@/lib/serializers";
 import { authenticateMobileRequest } from "@/lib/server/mobile-auth";
+import { releaseDeletedGymCode } from "@/lib/server/tombstones";
 import { updateGymLocationSchema } from "@/lib/validations";
 
 export async function PATCH(
@@ -25,7 +26,7 @@ export async function PATCH(
   const { id } = await params;
   const existing = await db.gymLocation.findFirst({
     where: { id, userId: mobileSession.userId },
-    select: { id: true },
+    select: { id: true, code: true },
   });
   if (!existing) {
     return mobileJson(
@@ -42,6 +43,19 @@ export async function PATCH(
   const parsed = updateGymLocationSchema.safeParse(body);
   if (!parsed.success) return invalidInput(parsed.error.flatten());
   const input = parsed.data;
+  if (input.code !== undefined && input.code !== existing.code) {
+    const clash = await db.gymLocation.findFirst({
+      where: { userId: mobileSession.userId, code: input.code, id: { not: id } },
+      select: { id: true },
+    });
+    if (clash) {
+      return mobileJson(
+        { error: { code: "invalid_input", message: "That code is already taken" } },
+        { status: 400 },
+      );
+    }
+    await releaseDeletedGymCode(mobileSession.userId, input.code);
+  }
   const location = await db.gymLocation.update({
     where: { id },
     data: {

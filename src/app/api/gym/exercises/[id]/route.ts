@@ -2,7 +2,13 @@ import { NextResponse } from "next/server";
 import { getUserId } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { exerciseKey } from "@/lib/gym";
-import { exerciseUsage, mergeExercises, toExerciseDTO } from "@/lib/server/gym";
+import {
+  claimMergedName,
+  exerciseUsage,
+  mergeExercises,
+  toExerciseDTO,
+  touchSessionsUsing,
+} from "@/lib/server/gym";
 import { reviveExercises } from "@/lib/server/tombstones";
 import { updateExerciseSchema } from "@/lib/validations";
 
@@ -44,10 +50,15 @@ export async function PATCH(
     // onto one would fail against a row nobody can see. Bringing it back
     // first turns that into the ordinary clash below, which merges.
     await reviveExercises(userId, [d.name]);
+    const swallowedBy = await claimMergedName(userId, id, d.name);
 
     const clash = (
       await db.exercise.findMany({ where: { userId }, select: { id: true, name: true } })
-    ).find((e) => e.id !== id && exerciseKey(e.name) === exerciseKey(d.name as string));
+    ).find(
+      (e) =>
+        e.id !== id &&
+        (e.id === swallowedBy || exerciseKey(e.name) === exerciseKey(d.name as string)),
+    );
 
     if (clash) {
       const merged = await mergeExercises(userId, id, clash.id);
@@ -71,6 +82,9 @@ export async function PATCH(
         : {}),
     },
   });
+  if (d.name !== undefined && d.name !== exercise.name) {
+    await touchSessionsUsing(userId, id);
+  }
 
   const usage = await exerciseUsage(userId);
   return NextResponse.json({ exercise: toExerciseDTO(updated, usage), mergedInto: null });

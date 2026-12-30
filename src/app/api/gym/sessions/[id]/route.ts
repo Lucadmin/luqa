@@ -3,6 +3,7 @@ import { getUserId } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { toGymSessionDTO } from "@/lib/serializers";
 import { dateFromKey } from "@/lib/server/money";
+import { claimGymLocation } from "@/lib/server/tombstones";
 import {
   namesToResolve,
   canonicalExerciseIds,
@@ -64,12 +65,8 @@ export async function PATCH(
   }
   const d = parsed.data;
 
-  if (d.locationId) {
-    const owns = await db.gymLocation.findFirst({
-      where: { id: d.locationId, userId },
-      select: { id: true },
-    });
-    if (!owns) return NextResponse.json({ error: "Unknown gym" }, { status: 400 });
+  if (d.locationId && !(await claimGymLocation(userId, d.locationId))) {
+    return NextResponse.json({ error: "Unknown gym" }, { status: 400 });
   }
 
   const exercises = d.exercises;
@@ -89,6 +86,8 @@ export async function PATCH(
     await tx.gymSession.update({
       where: { id },
       data: {
+        // Sets live in child rows, and the delta feed goes by this column.
+        ...(exercises ? { updatedAt: new Date() } : {}),
         ...(d.date !== undefined ? { date: dateFromKey(d.date) } : {}),
         ...(d.locationId !== undefined ? { locationId: d.locationId ?? null } : {}),
         ...(d.notes !== undefined ? { notes: d.notes } : {}),

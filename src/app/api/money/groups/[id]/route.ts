@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getUserId } from "@/lib/api-auth";
 import { db } from "@/lib/db";
-import { toGroupDTO } from "@/lib/serializers";
+import { updateGroup } from "@/lib/server/money-writes";
 import { updateGroupSchema } from "@/lib/validations";
 
 // PATCH /api/money/groups/[id] — rename, restyle, change membership, archive.
@@ -13,7 +13,10 @@ export async function PATCH(
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { id } = await params;
-  const existing = await db.personGroup.findFirst({ where: { id, userId } });
+  const existing = await db.personGroup.findFirst({
+    where: { id, userId },
+    include: { members: true },
+  });
   if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   let body: unknown;
@@ -30,58 +33,16 @@ export async function PATCH(
       { status: 400 },
     );
   }
-  const d = parsed.data;
 
-  if (d.name !== undefined && d.name !== existing.name) {
-    const taken = await db.personGroup.findFirst({
-      where: { userId, name: d.name, id: { not: id } },
-      select: { id: true },
-    });
-    if (taken) {
-      return NextResponse.json(
-        { error: `You already have a group called ${d.name}` },
-        { status: 409 },
-      );
-    }
+  const result = await updateGroup(userId, existing, parsed.data);
+  if (!result.ok) {
+    return NextResponse.json(
+      { error: result.error },
+      { status: result.conflict ? 409 : 400 },
+    );
   }
 
-  let memberIds: string[] | null = null;
-  if (d.memberIds !== undefined) {
-    memberIds = [...new Set(d.memberIds)];
-    if (memberIds.length > 0) {
-      const owned = await db.person.count({
-        where: { userId, id: { in: memberIds } },
-      });
-      if (owned !== memberIds.length) {
-        return NextResponse.json({ error: "Unknown person" }, { status: 400 });
-      }
-    }
-  }
-
-  const group = await db.personGroup.update({
-    where: { id },
-    data: {
-      ...(d.name !== undefined ? { name: d.name } : {}),
-      ...(d.color !== undefined ? { color: d.color } : {}),
-      ...(d.emoji !== undefined ? { emoji: d.emoji ?? null } : {}),
-      ...(d.order !== undefined ? { order: d.order } : {}),
-      ...(d.archived !== undefined
-        ? { archivedAt: d.archived ? new Date() : null }
-        : {}),
-      // Membership is replaced wholesale — the editor always sends the full set.
-      ...(memberIds
-        ? {
-            members: {
-              deleteMany: {},
-              create: memberIds.map((personId) => ({ personId })),
-            },
-          }
-        : {}),
-    },
-    include: { members: true },
-  });
-
-  return NextResponse.json({ group: toGroupDTO(group) });
+  return NextResponse.json({ group: result.group });
 }
 
 // DELETE /api/money/groups/[id] — remove a group. Past expenses keep their

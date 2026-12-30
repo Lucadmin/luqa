@@ -1,9 +1,7 @@
 import { NextResponse } from "next/server";
 import { getUserId } from "@/lib/api-auth";
 import { db } from "@/lib/db";
-import { toExpenseDTO } from "@/lib/serializers";
-import { dateFromKey, resolveSplit } from "@/lib/server/money";
-import type { SplitParticipant, SplitShare } from "@/lib/split";
+import { updateExpense } from "@/lib/server/money-writes";
 import { updateExpenseSchema } from "@/lib/validations";
 
 // PATCH /api/money/expenses/[id] — edit a bill. Anything that can move the
@@ -36,91 +34,16 @@ export async function PATCH(
       { status: 400 },
     );
   }
-  const d = parsed.data;
 
-  if (d.groupId) {
-    const owns = await db.personGroup.findFirst({
-      where: { id: d.groupId, userId },
-      select: { id: true },
-    });
-    if (!owns) return NextResponse.json({ error: "Unknown group" }, { status: 400 });
+  const result = await updateExpense(userId, existing, parsed.data);
+  if (!result.ok) {
+    return NextResponse.json(
+      { error: result.error },
+      { status: result.conflict ? 409 : 400 },
+    );
   }
 
-  const touchesSplit =
-    d.amountCents !== undefined ||
-    d.splitMode !== undefined ||
-    d.includeMe !== undefined ||
-    d.participants !== undefined ||
-    d.paidByPersonId !== undefined;
-
-  const amountCents = d.amountCents ?? existing.amountCents;
-  const splitMode = d.splitMode ?? existing.splitMode;
-  const paidByPersonId =
-    d.paidByPersonId !== undefined ? (d.paidByPersonId ?? null) : existing.paidByPersonId;
-
-  let myShareCents = existing.myShareCents;
-  let shares: SplitShare[] | null = null;
-
-  if (touchesSplit) {
-    // Fields the caller left out fall back to how the expense already looks.
-    const participants: SplitParticipant[] =
-      d.participants ??
-      existing.shares.map((s) => ({
-        personId: s.personId,
-        percentBp: s.percentBp,
-        amountCents: s.amountCents,
-        gifted: s.gifted,
-      }));
-
-    const split = await resolveSplit({
-      userId,
-      amountCents,
-      splitMode,
-      includeMe: d.includeMe ?? existing.myShareCents > 0,
-      participants,
-      paidByPersonId,
-    });
-    if (!split.ok) {
-      return NextResponse.json({ error: split.error }, { status: 400 });
-    }
-
-    myShareCents = split.myShareCents;
-    shares = split.shares;
-  }
-
-  const expense = await db.expense.update({
-    where: { id },
-    data: {
-      ...(d.description !== undefined ? { description: d.description } : {}),
-      ...(d.notes !== undefined ? { notes: d.notes } : {}),
-      ...(d.date !== undefined ? { date: dateFromKey(d.date) } : {}),
-      ...(d.groupId !== undefined ? { groupId: d.groupId ?? null } : {}),
-      ...(touchesSplit
-        ? {
-            amountCents,
-            splitMode,
-            paidByPersonId,
-            myShareCents,
-          }
-        : {}),
-      ...(shares
-        ? {
-            shares: {
-              deleteMany: {},
-              create: shares.map((s) => ({
-                personId: s.personId,
-                amountCents: s.amountCents,
-                percentBp: s.percentBp,
-                gifted: s.gifted,
-              })),
-            },
-          }
-        : {}),
-    },
-    include: { shares: true },
-  });
-
-  return NextResponse.json({ expense: toExpenseDTO(expense) });
+  return NextResponse.json({ expense: result.expense });
 }
 
 // DELETE /api/money/expenses/[id] — drop a bill and every share on it.

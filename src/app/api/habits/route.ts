@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getUserId } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { toHabitDTO } from "@/lib/serializers";
+import { usableCategory } from "@/lib/server/tombstones";
 import { createHabitSchema } from "@/lib/validations";
 
 // GET /api/habits — list non-archived habits (full config) for the user.
@@ -42,14 +43,11 @@ export async function POST(request: Request) {
   // A category link only applies to TIME goals; verify ownership.
   let categoryId: string | null = null;
   if (goalType === "TIME" && d.categoryId) {
-    const owns = await db.category.findFirst({
-      where: { id: d.categoryId, userId },
-      select: { id: true },
-    });
-    if (!owns) {
+    const usable = await usableCategory(userId, d.categoryId);
+    if (usable === undefined) {
       return NextResponse.json({ error: "Unknown category" }, { status: 400 });
     }
-    categoryId = d.categoryId;
+    categoryId = usable;
   }
 
   const count = await db.habit.count({ where: { userId, archivedAt: null } });

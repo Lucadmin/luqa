@@ -1,7 +1,9 @@
 import { db } from "@/lib/db";
 import { toDateKey } from "@/lib/life";
 import { toExpenseDTO, toGroupDTO, toPersonDTO } from "@/lib/serializers";
+import { ownsPeople, restoreAsArchived } from "@/lib/server/tombstones";
 import { computeSplit, type SplitParticipant, type SplitShare } from "@/lib/split";
+import { zonedDateKey } from "@/lib/zoned-day";
 import type {
   ExpensePageDTO,
   LedgerItemDTO,
@@ -16,8 +18,9 @@ export function dateFromKey(key: string): Date {
   return new Date(`${key}T00:00:00.000Z`);
 }
 
+/** Today on the owner's calendar, for a write that did not name a day. */
 export function todayKey(): string {
-  return toDateKey(new Date());
+  return zonedDateKey(new Date());
 }
 
 export interface PersonTotals {
@@ -89,7 +92,7 @@ export async function loadPersonTotals(
     if (!t.lastActivity || key > t.lastActivity) t.lastActivity = key;
   };
 
-  const thisYear = String(new Date().getUTCFullYear());
+  const thisYear = todayKey().slice(0, 4);
 
   for (const expense of expenses) {
     if (expense.paidByPersonId === null) {
@@ -150,14 +153,9 @@ export async function resolveSplit({
     return { ok: false, error: "The same person appears twice on this expense" };
   }
 
-  const ids = new Set(personIds);
-  if (paidByPersonId) ids.add(paidByPersonId);
-
-  if (ids.size > 0) {
-    const owned = await db.person.count({
-      where: { userId, id: { in: [...ids] } },
-    });
-    if (owned !== ids.size) return { ok: false, error: "Unknown person" };
+  const ids = [...personIds, ...(paidByPersonId ? [paidByPersonId] : [])];
+  if (!(await ownsPeople(userId, ids))) {
+    return { ok: false, error: "Unknown person" };
   }
 
   // A treat only means something when the user is the one who paid.
@@ -183,6 +181,7 @@ export async function resolveSplit({
     };
   }
 
+  await restoreAsArchived(userId, ids);
   return { ok: true, myShareCents: split.myShareCents, shares: split.shares };
 }
 
@@ -281,7 +280,7 @@ export async function personLedger(
   ]);
 
   const items: LedgerItemDTO[] = [];
-  const thisYear = String(new Date().getUTCFullYear());
+  const thisYear = todayKey().slice(0, 4);
   let coveredCents = 0;
   let coveredThisYearCents = 0;
 
@@ -518,11 +517,14 @@ type OwnedRow = { id: string; userId: string };
 /**
  * Decides what a create carrying a client-minted [id] should do.
  *
- * - `replay`  — this account already has that row; answer with it untouched,
- *               which is what a create retried after a lost response needs.
+ * - `replay`  — this account already has that row, which is what a create
+ *               retried after a lost response finds.
  * - `use`     — the id is free, so honour it.
  * - throws    — the id belongs to somebody else, which the client must not be
  *               allowed to probe for or overwrite.
+ *
+ * [find] has to see deleted rows. One that is hidden looks free, and the
+ * insert then collides with it on every retry.
  */
 export async function claimMoneyId<T extends OwnedRow>(
   userId: string,

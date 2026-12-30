@@ -1,4 +1,4 @@
-import { db } from "@/lib/db";
+import { db, dbWithDeleted } from "@/lib/db";
 import {
   invalidInput,
   invalidJson,
@@ -30,6 +30,16 @@ export async function POST(request: Request) {
   if (!parsed.success) return invalidInput(parsed.error.flatten());
   const { id, ...input } = parsed.data;
 
+  // A replay of the create of a gym deleted since: it stays deleted.
+  if (id) {
+    const gone = await dbWithDeleted.gymLocation.findFirst({
+      where: { id, userId: mobileSession.userId, deletedAt: { not: null } },
+    });
+    if (gone) {
+      return mobileJson({ location: toGymLocationDTO(gone) }, { status: 200 });
+    }
+  }
+
   // A gym is identified by its code, so a repeated create — a retry, or the
   // same gym added on two devices — answers with the row that already exists
   // rather than colliding on the unique key.
@@ -59,8 +69,10 @@ export async function POST(request: Request) {
   // The client's id is honoured only when nothing else has claimed it.
   const taken =
     id !== undefined &&
-    (await db.gymLocation.findUnique({ where: { id }, select: { id: true } })) !==
-      null;
+    (await dbWithDeleted.gymLocation.findUnique({
+      where: { id },
+      select: { id: true },
+    })) !== null;
   const location = await db.gymLocation.create({
     data: {
       ...(id && !taken ? { id } : {}),

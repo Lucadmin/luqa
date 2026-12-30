@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getUserId } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { toGymLocationDTO } from "@/lib/serializers";
+import { releaseDeletedGymCode } from "@/lib/server/tombstones";
 import { updateGymLocationSchema } from "@/lib/validations";
 
 // PATCH /api/gym/locations/:id
@@ -40,6 +41,7 @@ export async function PATCH(
     if (clash) {
       return NextResponse.json({ error: "That code is already taken" }, { status: 409 });
     }
+    await releaseDeletedGymCode(userId, d.code);
   }
 
   const updated = await db.gymLocation.update({

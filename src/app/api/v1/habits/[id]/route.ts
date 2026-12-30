@@ -9,6 +9,7 @@ import {
 } from "@/lib/mobile-api-response";
 import { toHabitDTO } from "@/lib/serializers";
 import { authenticateMobileRequest } from "@/lib/server/mobile-auth";
+import { usableCategory } from "@/lib/server/tombstones";
 import { updateHabitSchema } from "@/lib/validations";
 
 function notFound() {
@@ -78,17 +79,14 @@ export async function PATCH(
   const effectiveGoal = input.goalType ?? existing.goalType;
   if (input.categoryId !== undefined) {
     if (effectiveGoal === "TIME" && input.categoryId) {
-      const owns = await db.category.findFirst({
-        where: { id: input.categoryId, userId },
-        select: { id: true },
-      });
-      if (!owns) {
+      const usable = await usableCategory(userId, input.categoryId);
+      if (usable === undefined) {
         return mobileJson(
           { error: { code: "unknown_category", message: "Unknown category" } },
           { status: 400 },
         );
       }
-      data.category = { connect: { id: input.categoryId } };
+      data.category = usable ? { connect: { id: usable } } : { disconnect: true };
     } else {
       data.category = { disconnect: true };
     }

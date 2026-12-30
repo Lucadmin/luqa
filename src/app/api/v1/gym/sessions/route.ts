@@ -1,4 +1,4 @@
-import { db } from "@/lib/db";
+import { db, dbWithDeleted } from "@/lib/db";
 import {
   invalidInput,
   invalidJson,
@@ -16,6 +16,7 @@ import {
 } from "@/lib/server/gym";
 import { authenticateMobileRequest } from "@/lib/server/mobile-auth";
 import { dateFromKey, todayKey } from "@/lib/server/money";
+import { claimGymLocation } from "@/lib/server/tombstones";
 import { createGymSessionSchema } from "@/lib/validations";
 
 const DEFAULT_LIMIT = 20;
@@ -73,8 +74,9 @@ export async function POST(request: Request) {
   if (input.id) {
     // A device that never saw the response sends the same request again. It
     // must get the workout it already started, not a second empty one beside
-    // it in the same day.
-    const existing = await db.gymSession.findUnique({
+    // it in the same day. A deleted one is found too: it stays deleted, and
+    // inserting over it would fail on every retry.
+    const existing = await dbWithDeleted.gymSession.findUnique({
       where: { id: input.id },
       include: sessionInclude,
     });
@@ -90,11 +92,7 @@ export async function POST(request: Request) {
   }
 
   if (input.locationId) {
-    const location = await db.gymLocation.findFirst({
-      where: { id: input.locationId, userId: mobileSession.userId },
-      select: { id: true },
-    });
-    if (!location) {
+    if (!(await claimGymLocation(mobileSession.userId, input.locationId))) {
       return mobileJson(
         { error: { code: "unknown_gym", message: "Unknown gym" } },
         { status: 400 },

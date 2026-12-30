@@ -1,11 +1,15 @@
-import { type DbTransaction, db } from "@/lib/db";
+import { type DbTransaction, db, dbWithDeleted } from "@/lib/db";
 import {
   pushEntryCreate,
   pushEntryDelete,
   pushEntryUpdate,
 } from "@/lib/google/push-sync";
+import { isUntouched, sameFields } from "@/lib/replay";
 import { toCategoryDTO, toEntryDTO, toSleepDTO } from "@/lib/serializers";
-import { reviveDeletedCategory } from "@/lib/server/tombstones";
+import {
+  reviveDeletedCategory,
+  usableCategory,
+} from "@/lib/server/tombstones";
 import type {
   CreateCategoryInput,
   CreateEntryInput,
@@ -72,6 +76,14 @@ export async function createCategory(
   userId: string,
   input: CreateCategoryInput,
 ) {
+  // A replay of the create of a category deleted since: it stays deleted.
+  if (input.id) {
+    const gone = await dbWithDeleted.category.findFirst({
+      where: { id: input.id, userId, deletedAt: { not: null } },
+    });
+    if (gone) return { category: toCategoryDTO(gone), created: false };
+  }
+
   const existing = await db.category.findFirst({
     where: {
       userId,
@@ -172,15 +184,16 @@ export async function createTimeEntry(
 ) {
   if (input.id) {
     const replay = await findReplayedEntry(userId, input.id);
-    if (replay) return { entry: replay, created: false };
+    if (replay) {
+      return { entry: await foldReplay(userId, replay, input), created: false };
+    }
   }
 
+  let categoryId: string | null = null;
   if (input.categoryId) {
-    const category = await db.category.findFirst({
-      where: { id: input.categoryId, userId },
-      select: { id: true },
-    });
-    if (!category) throw new InvalidCategoryError();
+    const usable = await usableCategory(userId, input.categoryId);
+    if (usable === undefined) throw new InvalidCategoryError();
+    categoryId = usable;
   }
 
   const start = new Date(input.startTime);
@@ -198,7 +211,7 @@ export async function createTimeEntry(
           ...(input.id ? { id: input.id } : {}),
           userId,
           description: input.description ?? "",
-          categoryId: input.categoryId ?? null,
+          categoryId,
           startTime: start,
           endTime: input.endTime ? new Date(input.endTime) : null,
           source: "APP",
@@ -216,7 +229,7 @@ export async function createTimeEntry(
     // done" answer as the replay check above.
     if (input.id && isUniqueViolation(error)) {
       const replay = await findReplayedEntry(userId, input.id);
-      if (replay) return { entry: replay, created: false };
+      if (replay) return { entry: toEntryDTO(replay), created: false };
     }
     throw error;
   }
@@ -246,12 +259,48 @@ async function findReplayedEntry(userId: string, id: string) {
   });
   if (!existing) return null;
   if (existing.userId !== userId) throw new EntryIdConflictError();
-  return toEntryDTO(existing);
+  return existing;
+}
+
+/**
+ * The answer to a create that arrived twice: the stored block, or, when
+ * nothing has happened to it since, the newer version the phone folded into
+ * the retry — a timer stopped before its start was acknowledged.
+ */
+async function foldReplay(
+  userId: string,
+  row: NonNullable<Awaited<ReturnType<typeof findReplayedEntry>>>,
+  input: CreateEntryInput,
+) {
+  const stored = toEntryDTO(row);
+  if (!isUntouched(row)) return stored;
+
+  const { description, categoryId, personIds } = input;
+  const instant = (value: string | null | undefined) =>
+    value ? new Date(value).toISOString() : value;
+  const sent = {
+    description,
+    categoryId,
+    startTime: instant(input.startTime),
+    endTime: instant(input.endTime),
+    personIds: personIds && [...personIds].sort(),
+  };
+  const current = { ...stored, personIds: [...stored.personIds].sort() };
+  if (sameFields(current, sent)) return stored;
+
+  const saved = await updateTimeEntry(userId, row.id, {
+    description,
+    categoryId,
+    startTime: input.startTime,
+    endTime: input.endTime,
+    personIds,
+  });
+  return saved ?? stored;
 }
 
 async function idIsTaken(model: "category", id: string) {
   if (model === "category") {
-    const existing = await db.category.findUnique({
+    const existing = await dbWithDeleted.category.findUnique({
       where: { id },
       select: { id: true },
     });
@@ -290,14 +339,13 @@ export async function updateTimeEntry(
   });
   if (!existing) return null;
 
-  const { description, categoryId, startTime, endTime } = input;
+  const { description, startTime, endTime } = input;
 
+  let { categoryId } = input;
   if (categoryId) {
-    const owns = await db.category.findFirst({
-      where: { id: categoryId, userId },
-      select: { id: true },
-    });
-    if (!owns) throw new InvalidCategoryError();
+    const usable = await usableCategory(userId, categoryId);
+    if (usable === undefined) throw new InvalidCategoryError();
+    categoryId = usable;
   }
 
   // One side of the range may be unchanged, so validate the resulting pair
@@ -315,6 +363,8 @@ export async function updateTimeEntry(
     await tx.timeEntry.update({
       where: { id },
       data: {
+        // Who was there lives in child rows; the delta feed goes by this.
+        ...(input.personIds !== undefined ? { updatedAt: new Date() } : {}),
         ...(description !== undefined ? { description } : {}),
         ...(categoryId !== undefined ? { categoryId } : {}),
         ...(startTime !== undefined ? { startTime: nextStart } : {}),

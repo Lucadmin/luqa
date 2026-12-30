@@ -19,7 +19,7 @@ import type {
   GymSetDTO,
 } from "@/lib/types";
 import { toDateKey } from "@/lib/life";
-import { reviveExercises } from "@/lib/server/tombstones";
+import { releaseDeletedName, reviveExercises } from "@/lib/server/tombstones";
 
 /** Everything a session DTO needs, in one include. */
 export const sessionInclude = {
@@ -159,14 +159,57 @@ export function namesToResolve(inputs: ExerciseInput[]): string[] {
 }
 
 /**
+ * A rename onto a spelling that was merged away means what typing it means:
+ * the lift it was merged into, whose id is returned. When that is the lift
+ * being renamed, the alias gives the name up instead.
+ */
+export async function claimMergedName(
+  userId: string,
+  exerciseId: string,
+  name: string,
+): Promise<string | null> {
+  const aliases = await dbWithDeleted.exercise.findMany({
+    where: { userId, deletedAt: { not: null }, mergedIntoId: { not: null } },
+    select: { name: true, mergedIntoId: true },
+  });
+  const alias = aliases.find((a) => exerciseKey(a.name) === exerciseKey(name));
+  if (!alias) return null;
+  if (alias.mergedIntoId !== exerciseId) return alias.mergedIntoId;
+  await releaseDeletedName("exercise", userId, alias.name);
+  return null;
+}
+
+/** Workouts carry their exercises' names, so a rename changes them too. */
+export async function touchSessionsUsing(userId: string, exerciseId: string) {
+  await db.gymSession.updateMany({
+    where: { userId, deletedAt: null, exercises: { some: { exerciseId } } },
+    data: { updatedAt: new Date() },
+  });
+}
+
+/**
  * Verifies every referenced exercise id actually belongs to the user, so a
  * payload can't attach someone else's exercise to a session.
+ *
+ * One deleted as unused while a workout naming it was still on a phone comes
+ * back archived, rather than the workout being refused.
  */
 export async function canonicalExerciseIds(
   userId: string,
   ids: string[],
 ): Promise<Map<string, string>> {
   if (ids.length === 0) return new Map();
+  const restore = (wanted: string[]) =>
+    dbWithDeleted.exercise.updateMany({
+      where: {
+        userId,
+        id: { in: wanted },
+        deletedAt: { not: null },
+        mergedIntoId: null,
+      },
+      data: { deletedAt: null, archivedAt: new Date() },
+    });
+  await restore(ids);
   const rows = await dbWithDeleted.exercise.findMany({
     where: {
       userId,
@@ -175,9 +218,11 @@ export async function canonicalExerciseIds(
     },
     select: { id: true, mergedIntoId: true },
   });
-  return new Map(
+  const canonical = new Map(
     rows.map((row) => [row.id, row.mergedIntoId ?? row.id]),
   );
+  await restore([...canonical.values()]);
+  return canonical;
 }
 
 // --- exercise stats ----------------------------------------------------------

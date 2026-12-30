@@ -1,12 +1,10 @@
-import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import {
   invalidInput,
   invalidJson,
   mobileJson,
 } from "@/lib/mobile-api-response";
-import { toPersonDTO } from "@/lib/serializers";
-import { deletePerson, personInclude } from "@/lib/server/people";
+import { deletePerson, updatePerson } from "@/lib/server/people";
 import {
   moneyRoute,
   notFound,
@@ -35,34 +33,10 @@ export const PATCH = moneyRoute<[Params]>(
     }
     const parsed = updatePersonSchema.safeParse(body);
     if (!parsed.success) return invalidInput(parsed.error.flatten());
-    const d = parsed.data;
 
-    if (d.name !== undefined && d.name !== existing.name) {
-      const taken = await db.person.findFirst({
-        where: { userId: session.userId, name: d.name, id: { not: id } },
-        select: { id: true },
-      });
-      if (taken) return rejected(`You already have someone called ${d.name}`);
-    }
-
-    const data: Prisma.PersonUpdateInput = {};
-    if (d.name !== undefined) data.name = d.name;
-    if (d.color !== undefined) data.color = d.color;
-    if (d.emoji !== undefined) data.emoji = d.emoji ?? null;
-    if (d.defaultPercent !== undefined) {
-      data.defaultPercent = d.defaultPercent ?? null;
-    }
-    if (d.order !== undefined) data.order = d.order;
-    if (d.archived !== undefined) {
-      data.archivedAt = d.archived ? new Date() : null;
-    }
-
-    const person = await db.person.update({
-      where: { id },
-      data,
-      include: personInclude,
-    });
-    return mobileJson({ person: toPersonDTO(person) });
+    const result = await updatePerson(session.userId, existing, parsed.data);
+    if (!result.ok) return rejected(result.error);
+    return mobileJson({ person: result.person });
   },
 );
 

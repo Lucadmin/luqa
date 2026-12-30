@@ -3,6 +3,7 @@ import { getUserId } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { toGymSessionDTO } from "@/lib/serializers";
 import { dateFromKey, todayKey } from "@/lib/server/money";
+import { claimGymLocation } from "@/lib/server/tombstones";
 import {
   gymOverview,
   namesToResolve,
@@ -55,12 +56,8 @@ export async function POST(request: Request) {
   }
   const d = parsed.data;
 
-  if (d.locationId) {
-    const owns = await db.gymLocation.findFirst({
-      where: { id: d.locationId, userId },
-      select: { id: true },
-    });
-    if (!owns) return NextResponse.json({ error: "Unknown gym" }, { status: 400 });
+  if (d.locationId && !(await claimGymLocation(userId, d.locationId))) {
+    return NextResponse.json({ error: "Unknown gym" }, { status: 400 });
   }
 
   const referenced = d.exercises.flatMap((e) => (e.exerciseId ? [e.exerciseId] : []));

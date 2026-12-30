@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getUserId } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { toSettlementDTO } from "@/lib/serializers";
-import { dateFromKey, todayKey } from "@/lib/server/money";
+import { createSettlement } from "@/lib/server/money-writes";
 import { createSettlementSchema } from "@/lib/validations";
 
 // GET /api/money/settlements?personId= — paybacks, newest first.
@@ -41,24 +41,14 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
-  const d = parsed.data;
 
-  const person = await db.person.findFirst({
-    where: { id: d.personId, userId },
-    select: { id: true },
-  });
-  if (!person) return NextResponse.json({ error: "Unknown person" }, { status: 400 });
+  const result = await createSettlement(userId, parsed.data);
+  if (!result.ok) {
+    return NextResponse.json(
+      { error: result.error },
+      { status: result.conflict ? 409 : 400 },
+    );
+  }
 
-  const settlement = await db.settlement.create({
-    data: {
-      userId,
-      personId: d.personId,
-      amountCents: d.amountCents,
-      direction: d.direction,
-      date: dateFromKey(d.date ?? todayKey()),
-      notes: d.notes,
-    },
-  });
-
-  return NextResponse.json({ settlement: toSettlementDTO(settlement) }, { status: 201 });
+  return NextResponse.json({ settlement: result.settlement }, { status: 201 });
 }

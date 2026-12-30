@@ -3,6 +3,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { getUserId } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { toHabitDTO } from "@/lib/serializers";
+import { usableCategory } from "@/lib/server/tombstones";
 import { updateHabitSchema } from "@/lib/validations";
 
 // PATCH /api/habits/[id] — update config, reorder, archive or restore.
@@ -58,14 +59,11 @@ export async function PATCH(
   const effectiveGoal = d.goalType ?? existing.goalType;
   if (d.categoryId !== undefined) {
     if (effectiveGoal === "TIME" && d.categoryId) {
-      const owns = await db.category.findFirst({
-        where: { id: d.categoryId, userId },
-        select: { id: true },
-      });
-      if (!owns) {
+      const usable = await usableCategory(userId, d.categoryId);
+      if (usable === undefined) {
         return NextResponse.json({ error: "Unknown category" }, { status: 400 });
       }
-      data.category = { connect: { id: d.categoryId } };
+      data.category = usable ? { connect: { id: usable } } : { disconnect: true };
     } else {
       data.category = { disconnect: true };
     }

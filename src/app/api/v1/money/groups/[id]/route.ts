@@ -4,13 +4,13 @@ import {
   invalidJson,
   mobileJson,
 } from "@/lib/mobile-api-response";
-import { toGroupDTO } from "@/lib/serializers";
 import {
   moneyRoute,
   notFound,
   readJson,
   rejected,
 } from "@/lib/server/money-routes";
+import { updateGroup } from "@/lib/server/money-writes";
 import { updateGroupSchema } from "@/lib/validations";
 
 type Params = { params: Promise<{ id: string }> };
@@ -21,6 +21,7 @@ export const PATCH = moneyRoute<[Params]>(
     const { id } = await params;
     const existing = await db.personGroup.findFirst({
       where: { id, userId: session.userId },
+      include: { members: true },
     });
     if (!existing) return notFound();
 
@@ -32,51 +33,10 @@ export const PATCH = moneyRoute<[Params]>(
     }
     const parsed = updateGroupSchema.safeParse(body);
     if (!parsed.success) return invalidInput(parsed.error.flatten());
-    const d = parsed.data;
 
-    if (d.name !== undefined && d.name !== existing.name) {
-      const taken = await db.personGroup.findFirst({
-        where: { userId: session.userId, name: d.name, id: { not: id } },
-        select: { id: true },
-      });
-      if (taken) return rejected(`You already have a group called ${d.name}`);
-    }
-
-    let memberIds: string[] | null = null;
-    if (d.memberIds !== undefined) {
-      memberIds = [...new Set(d.memberIds)];
-      if (memberIds.length > 0) {
-        const owned = await db.person.count({
-          where: { userId: session.userId, id: { in: memberIds } },
-        });
-        if (owned !== memberIds.length) return rejected("Unknown person");
-      }
-    }
-
-    const group = await db.personGroup.update({
-      where: { id },
-      data: {
-        ...(d.name !== undefined ? { name: d.name } : {}),
-        ...(d.color !== undefined ? { color: d.color } : {}),
-        ...(d.emoji !== undefined ? { emoji: d.emoji ?? null } : {}),
-        ...(d.order !== undefined ? { order: d.order } : {}),
-        ...(d.archived !== undefined
-          ? { archivedAt: d.archived ? new Date() : null }
-          : {}),
-        // Membership is replaced wholesale — the editor always sends the full set.
-        ...(memberIds
-          ? {
-              members: {
-                deleteMany: {},
-                create: memberIds.map((personId) => ({ personId })),
-              },
-            }
-          : {}),
-      },
-      include: { members: true },
-    });
-
-    return mobileJson({ group: toGroupDTO(group) });
+    const result = await updateGroup(session.userId, existing, parsed.data);
+    if (!result.ok) return rejected(result.error);
+    return mobileJson({ group: result.group });
   },
 );
 

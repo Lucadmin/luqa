@@ -16,6 +16,7 @@ import {
 } from "@/lib/server/gym";
 import { authenticateMobileRequest } from "@/lib/server/mobile-auth";
 import { dateFromKey } from "@/lib/server/money";
+import { claimGymLocation } from "@/lib/server/tombstones";
 import { updateGymSessionSchema } from "@/lib/validations";
 
 export async function GET(
@@ -78,11 +79,7 @@ export async function PATCH(
   const input = parsed.data;
 
   if (input.locationId) {
-    const location = await db.gymLocation.findFirst({
-      where: { id: input.locationId, userId: mobileSession.userId },
-      select: { id: true },
-    });
-    if (!location) {
+    if (!(await claimGymLocation(mobileSession.userId, input.locationId))) {
       return mobileJson(
         { error: { code: "unknown_gym", message: "Unknown gym" } },
         { status: 400 },
@@ -116,6 +113,8 @@ export async function PATCH(
     await tx.gymSession.update({
       where: { id },
       data: {
+        // Sets live in child rows, and the delta feed goes by this column.
+        ...(input.exercises ? { updatedAt: new Date() } : {}),
         ...(input.date !== undefined
           ? { date: dateFromKey(input.date) }
           : {}),

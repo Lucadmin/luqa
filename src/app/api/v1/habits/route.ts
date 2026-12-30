@@ -6,8 +6,10 @@ import {
   mobileJson,
   readJson,
 } from "@/lib/mobile-api-response";
+import { isUntouched, sameFields } from "@/lib/replay";
 import { toHabitDTO } from "@/lib/serializers";
 import { authenticateMobileRequest } from "@/lib/server/mobile-auth";
+import { usableCategory } from "@/lib/server/tombstones";
 import { createHabitMobileSchema } from "@/lib/validations";
 
 // GET /api/v1/habits — every habit the account still has, archived included.
@@ -54,33 +56,45 @@ export async function POST(request: Request) {
   const { id, ...input } = parsed.data;
   const userId = mobileSession.userId;
 
-  // A retry after a lost response must not leave two habits behind. The id the
-  // device minted is the idempotency key: if it is already here, the create
-  // already happened and the row it made is the right answer.
-  if (id) {
-    const existing = await db.habit.findFirst({ where: { id, userId } });
-    if (existing) {
-      return mobileJson({ habit: toHabitDTO(existing) }, { status: 200 });
-    }
-  }
-
   const goalType = input.goalType ?? "TASK";
 
   // A category link only means anything for a TIME goal, and only for a
   // category this account owns.
   let categoryId: string | null = null;
   if (goalType === "TIME" && input.categoryId) {
-    const owns = await db.category.findFirst({
-      where: { id: input.categoryId, userId },
-      select: { id: true },
-    });
-    if (!owns) {
+    const usable = await usableCategory(userId, input.categoryId);
+    if (usable === undefined) {
       return mobileJson(
         { error: { code: "unknown_category", message: "Unknown category" } },
         { status: 400 },
       );
     }
-    categoryId = input.categoryId;
+    categoryId = usable;
+  }
+
+  // A retry after a lost response must not leave two habits behind. The id the
+  // device minted is the idempotency key: if it is already here, the create
+  // already happened. The phone folds edits into a create it is still holding,
+  // so what it says is applied while nothing else has touched the row.
+  if (id) {
+    const existing = await db.habit.findFirst({ where: { id, userId } });
+    if (existing) {
+      const patch = {
+        ...input,
+        ...(input.goalType !== undefined
+          ? {
+              goalPeriod:
+                goalType === "TIME" ? (input.goalPeriod ?? "DAY") : "DAY",
+            }
+          : {}),
+        ...(input.categoryId !== undefined ? { categoryId } : {}),
+      } as const;
+      const habit =
+        isUntouched(existing) && !sameFields({ ...toHabitDTO(existing) }, patch)
+          ? await db.habit.update({ where: { id }, data: patch })
+          : existing;
+      return mobileJson({ habit: toHabitDTO(habit) }, { status: 200 });
+    }
   }
 
   const count = await db.habit.count({ where: { userId, archivedAt: null } });

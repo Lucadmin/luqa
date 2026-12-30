@@ -8,17 +8,9 @@ import {
   isScheduledOn,
   rollingLookbackDays,
 } from "@/lib/habits";
-import { habitGoal, habitSchedule } from "@/lib/server/habit-day";
+import { dayWindow, habitGoal, habitSchedule } from "@/lib/server/habit-day";
 import type { HabitStatDTO } from "@/lib/types";
-
-/** UTC logical-day key for an instant, consistent with the day window. */
-function logicalKeyUTC(d: Date, dayStartHour: number): string {
-  const t = new Date(d.getTime() - dayStartHour * 3_600_000);
-  const y = t.getUTCFullYear();
-  const m = String(t.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(t.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${dd}`;
-}
+import { zonedLogicalDay } from "@/lib/zoned-day";
 
 // GET /api/habits/stats?from=YYYY-MM-DD&to=YYYY-MM-DD
 // Per-habit completion fractions across the range, plus streak analytics.
@@ -81,10 +73,8 @@ export async function GET(request: Request) {
   ];
   const secByCatDay = new Map<string, number>();
   if (linkedCatIds.length > 0) {
-    const start = new Date(`${logsFrom}T00:00:00.000Z`);
-    start.setUTCHours(dayStartHour, 0, 0, 0);
-    const end = new Date(`${to}T00:00:00.000Z`);
-    end.setUTCHours(dayStartHour + 24, 0, 0, 0);
+    const [start] = dayWindow(logsFrom, dayStartHour);
+    const [, end] = dayWindow(to, dayStartHour);
     const entries = await db.timeEntry.findMany({
       where: {
         userId,
@@ -97,7 +87,7 @@ export async function GET(request: Request) {
     });
     for (const e of entries) {
       if (!e.categoryId || !e.endTime) continue;
-      const key = `${e.categoryId}|${logicalKeyUTC(e.startTime, dayStartHour)}`;
+      const key = `${e.categoryId}|${zonedLogicalDay(e.startTime, dayStartHour)}`;
       const secs = Math.max(0, Math.round((e.endTime.getTime() - e.startTime.getTime()) / 1000));
       secByCatDay.set(key, (secByCatDay.get(key) ?? 0) + secs);
     }

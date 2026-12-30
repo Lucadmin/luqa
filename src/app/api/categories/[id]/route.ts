@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getUserId } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { toCategoryDTO } from "@/lib/serializers";
+import { releaseDeletedName } from "@/lib/server/tombstones";
 import { updateCategorySchema } from "@/lib/validations";
 
 type Params = { params: Promise<{ id: string }> };
@@ -29,10 +30,25 @@ export async function PATCH(request: Request, { params }: Params) {
 
   const existing = await db.category.findFirst({
     where: { id, userId },
-    select: { id: true },
+    select: { id: true, name: true },
   });
   if (!existing) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+
+  const { name } = parsed.data;
+  if (name !== undefined && name !== existing.name) {
+    const taken = await db.category.findFirst({
+      where: { userId, name, id: { not: id } },
+      select: { id: true },
+    });
+    if (taken) {
+      return NextResponse.json(
+        { error: `You already have a category called ${name}` },
+        { status: 409 },
+      );
+    }
+    await releaseDeletedName("category", userId, name);
   }
 
   const updated = await db.category.update({

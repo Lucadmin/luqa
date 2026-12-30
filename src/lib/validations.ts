@@ -495,7 +495,15 @@ export const createGroupSchema = z.object({
   memberIds: z.array(z.string()).max(50).optional().default([]),
 });
 
-export const updateGroupSchema = createGroupSchema.partial().extend({
+// The three update schemas below restate their fields instead of deriving them
+// with `.partial()`. Zod keeps an inner `.default()` through `.partial()`, so an
+// omitted field would parse as "" or [] and a PATCH that only archives a group
+// would also empty it. The same trap is described on the gym session schema.
+export const updateGroupSchema = z.object({
+  name: z.string().trim().min(1).max(60).optional(),
+  color: hexColor.optional(),
+  emoji: z.string().trim().max(8).nullish(),
+  memberIds: z.array(z.string()).max(50).optional(),
   order: z.number().int().min(0).optional(),
   archived: z.boolean().optional(),
 });
@@ -527,7 +535,17 @@ export const createExpenseSchema = z.object({
   notes: z.string().trim().max(2000).optional().default(""),
 });
 
-export const updateExpenseSchema = createExpenseSchema.partial();
+export const updateExpenseSchema = z.object({
+  description: z.string().trim().max(200).optional(),
+  amountCents: positiveCents.optional(),
+  date: dateKey.optional(),
+  paidByPersonId: z.string().nullish(),
+  groupId: z.string().nullish(),
+  splitMode: splitMode.optional(),
+  includeMe: z.boolean().optional(),
+  participants: z.array(expenseParticipantSchema).max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
 
 export const createSettlementSchema = z.object({
   personId: z.string().min(1),
@@ -537,8 +555,11 @@ export const createSettlementSchema = z.object({
   notes: z.string().trim().max(500).optional().default(""),
 });
 
-export const updateSettlementSchema = createSettlementSchema.partial().omit({
-  personId: true,
+export const updateSettlementSchema = z.object({
+  amountCents: positiveCents.optional(),
+  direction: settlementDirection.optional(),
+  date: dateKey.optional(),
+  notes: z.string().trim().max(500).optional(),
 });
 
 export const reorderPeopleSchema = z.object({

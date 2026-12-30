@@ -1,14 +1,7 @@
 import { NextResponse } from "next/server";
 import { getUserId } from "@/lib/api-auth";
-import { db } from "@/lib/db";
-import { toExpenseDTO } from "@/lib/serializers";
-import {
-  dateFromKey,
-  expenseLimitFrom,
-  listExpenses,
-  resolveSplit,
-  todayKey,
-} from "@/lib/server/money";
+import { expenseLimitFrom, listExpenses } from "@/lib/server/money";
+import { createExpense } from "@/lib/server/money-writes";
 import { createExpenseSchema } from "@/lib/validations";
 
 // GET /api/money/expenses — newest first, optionally narrowed to one person or
@@ -49,50 +42,14 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
-  const d = parsed.data;
 
-  if (d.groupId) {
-    const owns = await db.personGroup.findFirst({
-      where: { id: d.groupId, userId },
-      select: { id: true },
-    });
-    if (!owns) return NextResponse.json({ error: "Unknown group" }, { status: 400 });
+  const result = await createExpense(userId, parsed.data);
+  if (!result.ok) {
+    return NextResponse.json(
+      { error: result.error },
+      { status: result.conflict ? 409 : 400 },
+    );
   }
 
-  const split = await resolveSplit({
-    userId,
-    amountCents: d.amountCents,
-    splitMode: d.splitMode,
-    includeMe: d.includeMe,
-    participants: d.participants,
-    paidByPersonId: d.paidByPersonId ?? null,
-  });
-  if (!split.ok) {
-    return NextResponse.json({ error: split.error }, { status: 400 });
-  }
-
-  const expense = await db.expense.create({
-    data: {
-      userId,
-      description: d.description,
-      amountCents: d.amountCents,
-      date: dateFromKey(d.date ?? todayKey()),
-      paidByPersonId: d.paidByPersonId ?? null,
-      groupId: d.groupId ?? null,
-      splitMode: d.splitMode,
-      myShareCents: split.myShareCents,
-      notes: d.notes,
-      shares: {
-        create: split.shares.map((s) => ({
-          personId: s.personId,
-          amountCents: s.amountCents,
-          percentBp: s.percentBp,
-          gifted: s.gifted,
-        })),
-      },
-    },
-    include: { shares: true },
-  });
-
-  return NextResponse.json({ expense: toExpenseDTO(expense) }, { status: 201 });
+  return NextResponse.json({ expense: result.expense }, { status: 201 });
 }

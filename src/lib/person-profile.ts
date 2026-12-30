@@ -63,7 +63,11 @@ export function profileUpdateData(
     patch.birthdayMonth !== undefined ||
     patch.birthdayDay !== undefined ||
     patch.birthdayYear !== undefined;
-  if (touchesBirthday) {
+  if (patch.birthdayMonth === undefined && patch.birthdayDay === undefined) {
+    // Only the year was mentioned. The day it belongs to was left out, which
+    // in a PATCH means "as it was" rather than "gone".
+    if (patch.birthdayYear !== undefined) data.birthdayYear = patch.birthdayYear;
+  } else if (touchesBirthday) {
     const month = patch.birthdayMonth ?? null;
     const day = patch.birthdayDay ?? null;
     // A month without a day, or a day without a month, is not a birthday.
