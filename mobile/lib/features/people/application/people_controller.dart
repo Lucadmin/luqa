@@ -144,6 +144,8 @@ class PeopleController extends Notifier<PeopleState> {
     bool clearCadence = false,
     Closeness? closeness,
     bool clearCloseness = false,
+    DateTime? lastSeenAt,
+    bool clearLastSeen = false,
     List<PersonConnection>? connections,
     bool? archived,
   }) => _write('saving the person', () async {
@@ -165,6 +167,8 @@ class PeopleController extends Notifier<PeopleState> {
         clearCadence: clearCadence,
         closeness: closeness,
         clearCloseness: clearCloseness,
+        lastSeenAt: lastSeenAt,
+        clearLastSeen: clearLastSeen,
         connections: connections,
         archived: archived,
       ),
@@ -241,6 +245,21 @@ class PeopleController extends Notifier<PeopleState> {
       _write('recording the catch-up', () async {
         _apply(await _repository.markSeen(id, when));
       });
+
+  /// Sets the date the owner says they last saw somebody, or clears it.
+  ///
+  /// Deliberately not [markSeen]. That write refuses to move the date
+  /// backwards so a stale queued tap cannot undo a later sighting; this one is
+  /// somebody typing a correction, and a correction that silently does nothing
+  /// is worse than one that overwrites. What the screens read stays the newest
+  /// of this date, a tagged block of time, and a shared bill — so setting an
+  /// old date here never hides a dinner the app already knows about.
+  Future<bool> setLastSeen(String id, DateTime? when) =>
+      updatePerson(id: id, lastSeenAt: when, clearLastSeen: when == null);
+
+  /// Keeps somebody on the record but out of every list.
+  Future<bool> setArchived(String id, {required bool archived}) =>
+      updatePerson(id: id, archived: archived);
 
   Future<bool> addNote(
     String personId, {

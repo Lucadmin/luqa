@@ -1,7 +1,8 @@
 # Flutter People concept
 
 Status: plan v1 — phases 1–6 implemented; Google Contacts outstanding
-Date: 2026-08-31
+Date: 2026-08-31, revised 2026-09-03 (lenses, in-place editing, last-seen
+dates, force-directed Circle lens)
 Design system: [DESIGN.md](../DESIGN.md)
 Related: [flutter-today-concept.md](flutter-today-concept.md),
 [flutter-migration-plan.md](flutter-migration-plan.md)
@@ -33,7 +34,12 @@ without seeing — above a continuous list of everyone. Search is the real verb.
 
 This is deliberate restraint. `Add person` is a rare action once Google
 Contacts is connected, and promoting it to a filled button would make the tab
-look like a CRM.
+look like a CRM. It is not, however, allowed to be hard: adding is the first
+row of the roster, shaped like the rows around it, and a search that matches
+nobody turns that row into `Add "Tessa Lund"` — one tap creates them and opens
+their page, because the commonest reason to be adding somebody is having just
+looked for them. The full sheet is a name field and nothing else until `More`
+is tapped.
 
 **No gamification.** DESIGN.md forbids streak shame, and a relationship tracker
 is where that temptation is strongest. "Overdue" is a neutral list of elapsed
@@ -44,16 +50,23 @@ time, never a red badge, never a score, never a notification in v1.
 ```text
 system status bar
 
-People                              map   search   avatar
+People                                            avatar
 
+ All      Birthdays      Places      Circle
+ ───
+
+Next birthday
 Mira Hensel
-Birthday in 12 days · turns 29
+in 12 days · turns 29
 
-Overdue
+⌕ Search people
+
+Been a while
   Jonas Brehm      5 months          every 2 months
   Tessa Lund      11 months          every 6 months
 
 Everyone                                          38
+  ⊕     Add someone
   ● AH  Alina Hoeck        Munich · birthday 4 Sep
   ● JB  Jonas Brehm        Berlin
   ● MH  Mira Hensel        Munich · owes you 24,00 €
@@ -66,9 +79,34 @@ Today         Gym         Money         People       Insights
 The focal line is the display role, exactly as the money tab's net position is.
 It falls back in order: a birthday inside 30 days, then the longest-overdue
 person, then the roster count when neither applies. One of them, never two.
+It steps aside while there is a search query, because whose birthday is next is
+not an answer to "where is Tessa".
 
-`Overdue` is omitted entirely when nobody is. Rows are a continuous surface
-with dividers, not a card per person.
+`Been a while` is omitted entirely when nobody is. Rows are a continuous
+surface with dividers, not a card per person.
+
+### Lenses, not destinations
+
+Birthdays, cities and the relationship graph were three pushed screens behind
+three header icons, which is what made one tab feel like four half-features:
+answering one question about one person meant navigating between them, and each
+one arrived with its own app bar, its own title and its own idea of where its
+controls lived.
+
+They are now four lenses on one roster — `All`, `Birthdays`, `Places`,
+`Circle` — switched by a row of words with a rule under the chosen one. Nothing
+new was written to do it: each screen's body became a widget (`BirthdaysView`,
+`PlacesView`, `ConnectionsView`) that the tab embeds and the old route still
+wraps in a `Scaffold`, so `/people/birthdays`, `/people/places` and
+`/people/connections` keep working as deep links.
+
+Two rules keep the switcher from becoming the loudest thing on screen: the
+words are short enough that all four fit across a phone at once — a fourth
+lens that has to be scrolled to is a feature nobody finds — and the bar carries
+no icons, no fill, and no count badges.
+
+Search is permanently on screen at the top of the roster rather than behind a
+magnifier. A tab whose only verb is hidden reads as a tab with nothing to do.
 
 ## Data model
 
@@ -278,8 +316,9 @@ That question is city-level, so Luqa stores city-level.
   two Cambridges are two pins and places typed before any of this still group
   as they did.
 
-**Map route** `/people/map`, opened from a header action rather than a
-segmented control, matching `/money/groups` and `/gym/locations`.
+**The map** lives in the `Places` lens, with a `Map`/`List` toggle on the
+content itself rather than in an app bar — the view has to work inside the tab,
+which has none. `/people/places` still renders the same widget for deep links.
 
 - `flutter_map` + `latlong2`, OSM raster tiles, `© OpenStreetMap contributors`
   attribution as the tile licence requires.
@@ -298,14 +337,72 @@ segmented control, matching `/money/groups` and `/gym/locations`.
   connection" surface, and the city-grouped **list** — which is offline and is
   arguably the better answer anyway — sits one tap away on the same route.
 
+## The Circle lens
+
+Who knows whom, as a graph the owner curates. `closeness` places somebody
+relative to the owner; `connections` are symmetric ties between two people,
+stored on one endpoint and read from both.
+
+**The layout is a live force simulation**, in
+`presentation/widgets/graph_simulation.dart` — repulsion between every pair,
+a spring per link, weak gravity towards the middle, and a collision pass. It
+runs on a `Ticker` until its alpha decays below a floor, and it re-heats when a
+node is dragged, so a person's friends trail after them the way they do in
+Obsidian's graph.
+
+It replaced a one-shot layout that ran a fixed number of iterations and
+returned a map of points. That version drew a ring: everybody sat at a radius
+set by their closeness to the owner, so the picture said nothing that the
+`All` list did not already say, and with sixteen people and sixty-five links it
+was unreadable.
+
+Three things were wrong, and the third is the one worth remembering:
+
+1. **The owner's links were setting the layout.** They are the one tie
+   everybody has, so letting them pull hard flattens every group onto the same
+   circle. They are now weak (0.12 against 0.85 for a friendship): they set a
+   rough radius, and the friendships do the arranging. The exception is
+   somebody with no friendships on the graph at all — their owner tie is
+   strengthened, because otherwise the repulsion exiles them to the far edge
+   and the whole picture shrinks to fit them in.
+2. **A pinned node was absorbing the force meant for the other end.** d3's link
+   bias moves the better-connected end least. The owner is both pinned and the
+   best-connected node there is, so 94% of every owner tie's force was being
+   handed to a node that discards it. A pinned end now takes none of it.
+3. **The collision radius was sized to the label.** This was the whole
+   difference between groups and a blob. Sixteen label-sized collision circles
+   pack a canvas solid, and once every node is touching its neighbours no group
+   can pull itself together — the layout becomes a uniform disc no matter what
+   the springs want. Collision is also the one force not scaled by alpha, so at
+   the end of the settle it is the *only* force still acting. The radius is now
+   sized to the avatar: names may overlap, faces may not.
+
+Measured on a fixture of three overlapping groups, mean distance between groups
+over mean distance within a group went from **0.98 to 2.68**. That ratio is
+what `test/features/people/graph_simulation_test.dart` pins, along with the
+thing the goldens depend on: **the simulation is deterministic.** No random
+numbers, deterministic seeding on a spiral, and a step advances by one step
+rather than by however long the last frame took. Frame-rate independence is
+deliberately traded away for it — a layout that depends on frame timing cannot
+be pinned by a test.
+
+Repulsion is O(n²) per step with no Barnes–Hut approximation, which is right
+for a personal contact book of tens of people and would not be for thousands.
+
+The rest is decluttering. Ties to the owner are drawn faintest, because
+everybody has one and they carry the least information; a selected person
+lights their own ties and drops everything else to near-invisible; and names
+fade out below a zoom threshold, where the shape is the information and
+sixteen labels are not.
+
 ## Birthdays
 
 - Next occurrence computed from month/day; 29 February resolves to 1 March in
   non-leap years, stated here because it is the kind of thing that otherwise
   gets decided by accident.
 - Age is shown only when the year is known. No invented ages.
-- The People screen surfaces the next one inside 30 days as its focal line and
-  lists the next 60 days; `/people/birthdays` shows the full year by month.
+- The People screen surfaces the next one inside 30 days as its focal line;
+  the `Birthdays` lens shows the full year by month.
 - Pushing birthdays into the Luqa Google Calendar is **deferred** — the
   `GoogleConnection` push path already exists, so it stays cheap to add later.
 
@@ -317,6 +414,22 @@ segmented control, matching `/money/groups` and `/gym/locations`.
   time entry tagged with them, and the date of the newest expense they share.
   Money already knows you had dinner together; it should not have to be typed
   twice.
+- **The manual date is any date.** It was, for a while, only ever "today": the
+  person screen had a `Saw them today` button and nothing else, so a catch-up
+  remembered on the way home was unrecordable on the one day it definitely was
+  not. `Last seen` is now a row that opens Today / Yesterday / A week ago /
+  A month ago / a date picker / `Not recorded`.
+- Which write it makes depends on which of those was chosen, and the difference
+  matters: `Today` goes through `POST /v1/people/:id/seen`, which refuses to
+  move the date backwards so a tap queued on a train cannot undo a sighting
+  recorded since. Any other choice is a deliberate correction and goes through
+  `PATCH /v1/people/:id` with `lastSeenAt`, which may move it either way. The
+  server has accepted that field all along; the mobile repository simply never
+  passed it.
+- Setting an old date by hand cannot hide anything, because what the screens
+  read is still the newest of the three sources. When a tagged block of time or
+  a shared bill is more recent than the typed date, the sheet says so rather
+  than letting the correction look like it failed.
 - Someone with a cadence and no history counts from the day the cadence was set,
   not from epoch, so setting a cadence does not instantly declare everyone
   neglected.
@@ -337,14 +450,30 @@ segmented control, matching `/money/groups` and `/gym/locations`.
 Route `/people/:personId`. The money ledger stays at `/money/people/:personId`
 as the money facet, linked from here.
 
-1. Header — avatar, name, nickname, primary city.
+1. Header — avatar, name, nickname, primary city. Tapping it opens the one
+   sheet that still edits several fields at once, because a name, a nickname, a
+   colour and a glyph are one thought: what this person looks like in a list.
 2. One focal line — birthday countdown when inside 30 days, otherwise last seen.
-3. Quick actions — call, message, and `Log a catch-up`, via `url_launcher`.
+3. Facts — last seen, birthday, stay in touch, closeness. Each row opens the
+   sheet or picker for that one fact.
 4. Balance — one row, linking into the existing ledger, shown only when nonzero.
 5. Notes — newest first, add inline, pinned notes on top.
 6. Gift ideas — with a `given` state, surfaced by the birthday countdown.
 7. Together — shared timeline entries.
-8. Places, channels, cadence, and the Google link state.
+8. Places, and then the read-only remainder: channels and the Google link
+   state, which this screen reports rather than sets.
+
+Archive and delete live in the app bar's overflow. Delete asks first and says
+what archiving would do instead, because one of them keeps the money history
+and the other does not.
+
+**This screen is the only place a person is edited.** There used to be an
+`Edit` button here opening a sheet that held four of somebody's eleven fields
+while notes, gifts, cities and closeness were edited on the page itself — two
+surfaces for one person, with no way to tell which owned what. The sheet now
+only creates. Editing happens on the row that shows the fact, which is also
+what makes a fact's absence tappable: `No rhythm set` is the control for
+setting one.
 
 ## Required states for the first prototype
 
@@ -425,6 +554,9 @@ pass for semantics, contrast, text scaling, and touch targets.
 
 ## Deliberately out of scope for v1
 
-Birthday notifications and calendar push, relationship graphs (who knows whom
-beyond the existing groups), GPS "near me", contact photo upload to Google,
-importing from anything other than Google, and merging duplicate people.
+Birthday notifications and calendar push, GPS "near me", contact photo upload
+to Google, importing from anything other than Google, and merging duplicate
+people.
+
+Relationship graphs were on this list and came off it: the `Circle` lens is
+built, and is described above.

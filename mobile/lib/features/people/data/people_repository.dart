@@ -58,14 +58,22 @@ abstract interface class PeopleRepository {
     bool clearCadence = false,
     Closeness? closeness,
     bool clearCloseness = false,
+    DateTime? lastSeenAt,
+    bool clearLastSeen = false,
     List<PersonConnection>? connections,
     bool? archived,
   });
 
   Future<void> deletePerson(String id);
 
-  /// Records that they were actually seen. The one write the person screen
-  /// makes most often.
+  /// Records that they were seen today, without being able to move the date
+  /// backwards.
+  ///
+  /// The guard is the point: a "saw them today" tapped on a train and replayed
+  /// three days later must not overwrite a dinner recorded since. That makes
+  /// this the right write for the one-tap case and the wrong one for a date
+  /// the owner picked on purpose — which goes through [updatePerson] instead,
+  /// where a deliberate correction is allowed to move the date either way.
   Future<Person> markSeen(String id, DateTime when);
 
   Future<Person> addNote(

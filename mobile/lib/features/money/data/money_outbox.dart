@@ -107,6 +107,12 @@ sealed class MoneyMutation implements PendingMutation {
         clearCadence: (json['clearCadence'] as bool?) ?? false,
         closeness: Closeness.fromValue(json['closeness'] as int?),
         clearCloseness: (json['clearCloseness'] as bool?) ?? false,
+        // Absent in rows queued before the date could be set by hand, which is
+        // why it is read leniently rather than with `!`.
+        lastSeenAt: DateTime.tryParse(
+          json['lastSeenAt'] as String? ?? '',
+        )?.toLocal(),
+        clearLastSeen: (json['clearLastSeen'] as bool?) ?? false,
         connections: json['connections'] == null
             ? null
             : [
@@ -346,6 +352,8 @@ final class UpdatePerson extends MoneyMutation {
     this.clearCadence = false,
     this.closeness,
     this.clearCloseness = false,
+    this.lastSeenAt,
+    this.clearLastSeen = false,
     this.connections,
     required super.queuedAt,
   });
@@ -367,6 +375,12 @@ final class UpdatePerson extends MoneyMutation {
   final bool clearCadence;
   final Closeness? closeness;
   final bool clearCloseness;
+
+  /// A date the owner chose, which may be earlier than the one on the row.
+  /// [MarkPersonSeen] is the guarded one-tap write; this is the correction.
+  final DateTime? lastSeenAt;
+  final bool clearLastSeen;
+
   final List<PersonConnection>? connections;
 
   @override
@@ -395,6 +409,9 @@ final class UpdatePerson extends MoneyMutation {
     closeness: clearCloseness ? null : closeness ?? earlier.closeness,
     clearCloseness:
         clearCloseness || (closeness == null && earlier.clearCloseness),
+    lastSeenAt: clearLastSeen ? null : lastSeenAt ?? earlier.lastSeenAt,
+    clearLastSeen:
+        clearLastSeen || (lastSeenAt == null && earlier.clearLastSeen),
     connections: connections ?? earlier.connections,
     queuedAt: earlier.queuedAt,
   );
@@ -416,6 +433,8 @@ final class UpdatePerson extends MoneyMutation {
     clearCadence: clearCadence,
     closeness: closeness,
     clearCloseness: clearCloseness,
+    lastSeenAt: lastSeenAt,
+    clearLastSeen: clearLastSeen,
     connections: connections,
   );
 
@@ -440,6 +459,8 @@ final class UpdatePerson extends MoneyMutation {
     'clearCadence': clearCadence,
     'closeness': closeness?.value,
     'clearCloseness': clearCloseness,
+    'lastSeenAt': lastSeenAt?.toUtc().toIso8601String(),
+    'clearLastSeen': clearLastSeen,
     'connections': connections == null
         ? null
         : [

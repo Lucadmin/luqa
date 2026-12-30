@@ -68,6 +68,8 @@ class InMemoryPeopleRepository implements PeopleRepository {
     bool clearCadence = false,
     Closeness? closeness,
     bool clearCloseness = false,
+    DateTime? lastSeenAt,
+    bool clearLastSeen = false,
     List<PersonConnection>? connections,
     bool? archived,
   }) async => _save(
@@ -87,6 +89,8 @@ class InMemoryPeopleRepository implements PeopleRepository {
       clearCadence: clearCadence,
       closeness: closeness,
       clearCloseness: clearCloseness,
+      lastSeenAt: lastSeenAt,
+      clearLastSeen: clearLastSeen,
       connections: connections,
       archived: archived,
     ),

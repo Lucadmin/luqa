@@ -14,11 +14,42 @@ Future<void> openPeople(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// Switches the roster's lens. Birthdays, cities and the graph are views of
+/// one tab rather than three pushed screens, so this is how a test reaches
+/// them — the same tap a thumb makes.
+Future<void> openLens(WidgetTester tester, String lens) async {
+  await tester.tap(find.byKey(ValueKey('people-lens-$lens')));
+  await tester.pumpAndSettle();
+}
+
+/// Types into the roster's search field, which is always on screen.
+Future<void> searchPeople(WidgetTester tester, String query) async {
+  await tester.enterText(
+    find.byKey(const ValueKey('people-search-field')),
+    query,
+  );
+  await tester.pumpAndSettle();
+}
+
 /// The roster is longer than the screen, so reaching somebody means scrolling
 /// to them first — the same thing a hand does.
+///
+/// The roster is named explicitly because the lens bar scrolls too, and a
+/// helper that guessed would sometimes drag the wrong one.
 Future<void> openPerson(WidgetTester tester, String id) async {
   final row = find.byKey(ValueKey('person-$id'));
-  await tester.scrollUntilVisible(row, 120);
+  await tester.scrollUntilVisible(
+    row,
+    120,
+    // The roster's own scrollable is the outermost one under that key; the
+    // search field's editable text brings a second along inside it.
+    scrollable: find
+        .descendant(
+          of: find.byKey(const ValueKey('people-roster')),
+          matching: find.byType(Scrollable),
+        )
+        .first,
+  );
   await tester.pumpAndSettle();
   await tester.tap(row);
   await tester.pumpAndSettle();
@@ -34,17 +65,33 @@ Future<void> scrollSheetTo(WidgetTester tester, Finder target) async {
   await tester.pumpAndSettle();
 }
 
+/// Brings a control further down a person's page into reach. Named explicitly
+/// for the same reason as [openPerson]: the note and gift fields on that page
+/// are scrollables of their own.
+Future<void> scrollPersonTo(WidgetTester tester, Finder target) async {
+  await tester.scrollUntilVisible(
+    target,
+    120,
+    scrollable: find
+        .descendant(
+          of: find.byKey(const ValueKey('person-scroll')),
+          matching: find.byType(Scrollable),
+        )
+        .first,
+  );
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('opens the manually curated relationship map', (tester) async {
     await pumpLuqa(tester);
     await openPeople(tester);
-    await tester.tap(find.byKey(const ValueKey('people-connections')));
-    await tester.pumpAndSettle();
+    await openLens(tester, 'circle');
 
     expect(find.byKey(const ValueKey('connections-graph')), findsOneWidget);
     expect(
       find.text(
-        'You decide the shape. Luqa does not calculate closeness from activity.',
+        'Every line is one of your choices. Luqa never infers a relationship.',
       ),
       findsOneWidget,
     );
@@ -52,12 +99,49 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('connection-node-mira')));
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('connections-selection')), findsOneWidget);
+    expect(find.text('2 connections · Inner circle to you'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('connections-edit-selected')));
+    await tester.pumpAndSettle();
     final inner = tester.widget<ChoiceChip>(
       find.byKey(const ValueKey('connections-closeness-mira-4')),
     );
     expect(inner.selected, isTrue);
     expect(find.text('Jo'), findsWidgets);
     expect(find.text('Close'), findsWidgets);
+  });
+
+  testWidgets('the relationship network pans, zooms, and refits', (
+    tester,
+  ) async {
+    await pumpLuqa(tester, initialLocation: '/people/connections');
+    await tester.pumpAndSettle();
+
+    final viewer = tester.widget<InteractiveViewer>(
+      find.byKey(const ValueKey('connections-interactive-viewer')),
+    );
+    final transformation = viewer.transformationController!;
+    final initialScale = transformation.value.getMaxScaleOnAxis();
+
+    await tester.tap(find.byKey(const ValueKey('connections-zoom-in')));
+    await tester.pump();
+    expect(transformation.value.getMaxScaleOnAxis(), greaterThan(initialScale));
+
+    await tester.drag(
+      find.byKey(const ValueKey('connections-graph')),
+      const Offset(36, 20),
+    );
+    await tester.pump();
+    final moved = transformation.value.clone();
+
+    await tester.tap(find.byKey(const ValueKey('connections-fit-view')));
+    await tester.pump();
+    expect(transformation.value, isNot(equals(moved)));
+    expect(
+      transformation.value.getMaxScaleOnAxis(),
+      closeTo(initialScale, 0.001),
+    );
   });
 
   testWidgets('placing and connecting people writes only explicit choices', (
@@ -115,6 +199,8 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const ValueKey('connection-node-ada')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('connections-edit-selected')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('connections-add-person')));
     await tester.pumpAndSettle();
@@ -233,13 +319,7 @@ void main() {
   testWidgets('search matches a city as well as a name', (tester) async {
     await pumpLuqa(tester);
     await openPeople(tester);
-    await tester.tap(find.byKey(const ValueKey('people-search')));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('people-search-field')),
-      'hamburg',
-    );
-    await tester.pumpAndSettle();
+    await searchPeople(tester, 'hamburg');
 
     expect(find.byKey(const ValueKey('person-tessa')), findsOneWidget);
     expect(find.byKey(const ValueKey('person-piet')), findsOneWidget);
@@ -281,7 +361,10 @@ void main() {
   }) async {
     await openPeople(tester);
     await openPerson(tester, personId);
-    await scrollSheetTo(tester, find.byKey(const ValueKey('person-add-place')));
+    await scrollPersonTo(
+      tester,
+      find.byKey(const ValueKey('person-add-place')),
+    );
     await tester.tap(find.byKey(const ValueKey('person-add-place')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('place-city')), query);
@@ -362,7 +445,10 @@ void main() {
     await pumpLuqa(tester, peopleRepository: repository);
     await openPeople(tester);
     await openPerson(tester, 'alina');
-    await scrollSheetTo(tester, find.byKey(const ValueKey('person-add-place')));
+    await scrollPersonTo(
+      tester,
+      find.byKey(const ValueKey('person-add-place')),
+    );
     await tester.tap(find.byKey(const ValueKey('person-add-place')));
     await tester.pumpAndSettle();
 
@@ -417,13 +503,104 @@ void main() {
     expect(find.byKey(const ValueKey('overdue-tessa')), findsOneWidget);
 
     await openPerson(tester, 'tessa');
-    await tester.tap(find.byKey(const ValueKey('person-mark-seen')));
+    await tester.tap(find.byKey(const ValueKey('person-last-seen')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('last-seen-today')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Seen today'), findsOneWidget);
+    expect(find.text('Today'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('overdue-tessa')), findsNothing);
+  });
+
+  testWidgets('a catch-up can be recorded for a day that has already passed', (
+    tester,
+  ) async {
+    // The point of the rework. Somebody remembering on Thursday that they saw
+    // a friend on Sunday could previously record only "today", which is the
+    // one day it definitely was not.
+    final repository = fakePeopleRepository(now: fixedNow);
+    await pumpLuqa(tester, peopleRepository: repository);
+    await openPeople(tester);
+    await openPerson(tester, 'tessa');
+
+    await tester.tap(find.byKey(const ValueKey('person-last-seen')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('last-seen-a week ago')));
+    await tester.pumpAndSettle();
+
+    final saved = await repository.loadPerson('tessa');
+    expect(saved.lastSeenAt, DateTime(2026, 8, 20));
+    // On the row that sets it, and on the focal line above it.
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('person-last-seen')),
+        matching: find.text('7 days'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a last-seen date the owner set can be corrected backwards', (
+    tester,
+  ) async {
+    // A guard on the server keeps a stale queued "saw them today" from
+    // dragging the date back over a later sighting. A correction typed on
+    // purpose is the opposite case and has to be allowed to move either way.
+    final repository = fakePeopleRepository(now: fixedNow);
+    await pumpLuqa(tester, peopleRepository: repository);
+    await openPeople(tester);
+    await openPerson(tester, 'mira');
+
+    // Mira was seen six days ago in the fixture; put it back a month.
+    await tester.tap(find.byKey(const ValueKey('person-last-seen')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('last-seen-a month ago')));
+    await tester.pumpAndSettle();
+
+    expect(
+      (await repository.loadPerson('mira')).lastSeenAt,
+      DateTime(2026, 7, 28),
+    );
+  });
+
+  testWidgets('a birthday is changed on the row that shows it', (tester) async {
+    final repository = fakePeopleRepository(now: fixedNow);
+    await pumpLuqa(tester, peopleRepository: repository);
+    await openPeople(tester);
+    await openPerson(tester, 'alina');
+
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('person-cadence-row')),
+        matching: find.text('No rhythm set'),
+      ),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('person-cadence-row')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('cadence-91')));
+    await tester.pumpAndSettle();
+
+    expect((await repository.loadPerson('alina')).cadenceDays, 91);
+    expect(find.text('Every 3 months'), findsWidgets);
+  });
+
+  testWidgets('archiving takes somebody out of the roster', (tester) async {
+    await pumpLuqa(tester);
+    await openPeople(tester);
+    await openPerson(tester, 'piet');
+
+    await tester.tap(find.byKey(const ValueKey('person-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('person-archive')));
+    await tester.pumpAndSettle();
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('person-piet')), findsNothing);
   });
 
   testWidgets('a gift idea marked given stays on the list', (tester) async {
@@ -431,6 +608,10 @@ void main() {
     await openPeople(tester);
     await openPerson(tester, 'mira');
 
+    await scrollPersonTo(
+      tester,
+      find.byKey(const ValueKey('gift-mira-gift-1')),
+    );
     await tester.tap(
       find.descendant(
         of: find.byKey(const ValueKey('gift-mira-gift-1')),
@@ -446,8 +627,7 @@ void main() {
   testWidgets('groups people by city, biggest first', (tester) async {
     await pumpLuqa(tester);
     await openPeople(tester);
-    await tester.tap(find.byKey(const ValueKey('people-places')));
-    await tester.pumpAndSettle();
+    await openLens(tester, 'places');
 
     expect(find.text('Hamburg, DE'), findsOneWidget);
     expect(find.text('Munich, DE'), findsOneWidget);
@@ -468,8 +648,7 @@ void main() {
   ) async {
     await pumpLuqa(tester);
     await openPeople(tester);
-    await tester.tap(find.textContaining('All birthdays'));
-    await tester.pumpAndSettle();
+    await openLens(tester, 'birthdays');
 
     expect(find.byKey(const ValueKey('birthday-tessa')), findsOneWidget);
     // No year on file, so no age is claimed for her.
@@ -487,11 +666,7 @@ void main() {
   ) async {
     await pumpLuqa(tester);
     await openPeople(tester);
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('people-add')),
-      200,
-    );
-    await tester.pumpAndSettle();
+    // At the top of the roster, not under thirty-eight people.
     await tester.tap(find.byKey(const ValueKey('people-add')));
     await tester.pumpAndSettle();
 
@@ -507,11 +682,36 @@ void main() {
     expect(find.text('Ida Weber'), findsWidgets);
   });
 
+  testWidgets('a name nobody answers to is offered as somebody to add', (
+    tester,
+  ) async {
+    // Searching for somebody who is not in the book yet is the commonest
+    // reason to be adding one, so the search is the add flow: one tap makes
+    // them and opens their page, where the rest of the record is optional.
+    final repository = fakePeopleRepository(now: fixedNow);
+    await pumpLuqa(tester, peopleRepository: repository);
+    await openPeople(tester);
+    await searchPeople(tester, 'Ida Weber');
+
+    expect(find.text('Nobody by that name.'), findsNothing);
+    expect(find.text('Add “Ida Weber”'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('people-add')));
+    await tester.pumpAndSettle();
+
+    // Straight onto their page, with the search left clean behind it.
+    expect(find.byKey(const ValueKey('person-last-seen')), findsOneWidget);
+    expect(find.text('Ida Weber'), findsWidgets);
+    expect(
+      (await repository.loadPeople()).where((p) => p.name == 'Ida Weber'),
+      hasLength(1),
+    );
+  });
+
   testWidgets('the map pins cities, not people', (tester) async {
     await pumpLuqa(tester);
     await openPeople(tester);
-    await tester.tap(find.byKey(const ValueKey('people-places')));
-    await tester.pumpAndSettle();
+    await openLens(tester, 'places');
     await tester.tap(find.byKey(const ValueKey('places-view-toggle')));
     await tester.pumpAndSettle();
 
@@ -525,8 +725,7 @@ void main() {
   testWidgets('a city pin opens the people in it', (tester) async {
     await pumpLuqa(tester);
     await openPeople(tester);
-    await tester.tap(find.byKey(const ValueKey('people-places')));
-    await tester.pumpAndSettle();
+    await openLens(tester, 'places');
     await tester.tap(find.byKey(const ValueKey('places-view-toggle')));
     await tester.pumpAndSettle();
 
@@ -547,8 +746,7 @@ void main() {
     // runs part-pinned. A short map has to say why it is short.
     await pumpLuqa(tester, peopleRepository: partlyPinnedPeopleRepository());
     await openPeople(tester);
-    await tester.tap(find.byKey(const ValueKey('people-places')));
-    await tester.pumpAndSettle();
+    await openLens(tester, 'places');
     await tester.tap(find.byKey(const ValueKey('places-view-toggle')));
     await tester.pumpAndSettle();
 
@@ -565,8 +763,7 @@ void main() {
   testWidgets('a fully pinned map invites the tap instead', (tester) async {
     await pumpLuqa(tester);
     await openPeople(tester);
-    await tester.tap(find.byKey(const ValueKey('people-places')));
-    await tester.pumpAndSettle();
+    await openLens(tester, 'places');
     await tester.tap(find.byKey(const ValueKey('places-view-toggle')));
     await tester.pumpAndSettle();
 
@@ -580,8 +777,7 @@ void main() {
     // geocoder, and neither is required to answer "who is in Hamburg".
     await pumpLuqa(tester, peopleRepository: unpinnedPeopleRepository());
     await openPeople(tester);
-    await tester.tap(find.byKey(const ValueKey('people-places')));
-    await tester.pumpAndSettle();
+    await openLens(tester, 'places');
 
     expect(find.text('Hamburg, DE'), findsOneWidget);
     expect(

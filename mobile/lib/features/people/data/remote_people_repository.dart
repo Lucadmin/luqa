@@ -69,6 +69,8 @@ class RemotePeopleRepository implements PeopleRepository {
     bool clearCadence = false,
     Closeness? closeness,
     bool clearCloseness = false,
+    DateTime? lastSeenAt,
+    bool clearLastSeen = false,
     List<PersonConnection>? connections,
     bool? archived,
   }) async => personFromApi(
@@ -103,6 +105,9 @@ class RemotePeopleRepository implements PeopleRepository {
             : const api.Optional.absent(),
         closeness: clearCloseness || closeness != null
             ? api.Optional.present(closeness?.value)
+            : const api.Optional.absent(),
+        lastSeenAt: clearLastSeen || lastSeenAt != null
+            ? api.Optional.present(lastSeenAt?.toUtc())
             : const api.Optional.absent(),
         connections: connections == null
             ? const api.Optional.absent()

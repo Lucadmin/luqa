@@ -21,18 +21,30 @@ Future<void> _openPerson(
 }) async {
   await _openPeople(tester, themeMode: themeMode);
   final row = find.byKey(const ValueKey('person-mira'));
-  await tester.scrollUntilVisible(row, 120);
+  await tester.scrollUntilVisible(
+    row,
+    120,
+    // The roster, not the lens bar or the search field, both of which scroll.
+    scrollable: find
+        .descendant(
+          of: find.byKey(const ValueKey('people-roster')),
+          matching: find.byType(Scrollable),
+        )
+        .first,
+  );
   await tester.pumpAndSettle();
   await tester.tap(row);
   await tester.pumpAndSettle();
 }
 
+/// The graph is a lens on the roster rather than a screen of its own, so the
+/// golden pins it where it actually lives — inside the tab.
 Future<void> _openConnections(
   WidgetTester tester, {
   required ThemeMode themeMode,
 }) async {
   await _openPeople(tester, themeMode: themeMode);
-  await tester.tap(find.byKey(const ValueKey('people-connections')));
+  await tester.tap(find.byKey(const ValueKey('people-lens-circle')));
   await tester.pumpAndSettle();
 }
 
@@ -82,6 +94,26 @@ void main() {
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('people_connections_dark.png'),
+    );
+  });
+
+  testWidgets('People connections selected light', (tester) async {
+    await _openConnections(tester, themeMode: ThemeMode.light);
+    await tester.tap(find.byKey(const ValueKey('connection-node-mira')));
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('people_connections_selected_light.png'),
+    );
+  });
+
+  testWidgets('People connections selected dark', (tester) async {
+    await _openConnections(tester, themeMode: ThemeMode.dark);
+    await tester.tap(find.byKey(const ValueKey('connection-node-mira')));
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('people_connections_selected_dark.png'),
     );
   });
 }

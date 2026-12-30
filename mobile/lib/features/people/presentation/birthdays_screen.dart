@@ -6,13 +6,27 @@ import 'package:luqa/features/people/application/people_controller.dart';
 import 'package:luqa/features/people/domain/people_math.dart';
 import 'package:luqa/features/people/presentation/widgets/person_row.dart';
 
+/// The birthday year, as its own route.
+///
+/// The route stays for deep links and for anything that pushed it before the
+/// People tab grew lenses; the content is the same widget the tab shows.
+class BirthdaysScreen extends StatelessWidget {
+  const BirthdaysScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Birthdays')),
+    body: const BirthdaysView(),
+  );
+}
+
 /// The birthday year, from here forward.
 ///
 /// Ordered by how soon rather than by calendar month, because the question is
 /// always "what is next", never "who was born in March". The month headings
 /// are there to break the list up, not to sort it.
-class BirthdaysScreen extends ConsumerWidget {
-  const BirthdaysScreen({super.key});
+class BirthdaysView extends ConsumerWidget {
+  const BirthdaysView({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -25,55 +39,50 @@ class BirthdaysScreen extends ConsumerWidget {
         if (person.birthday == null) person,
     ];
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Birthdays')),
-      body: birthdays.isEmpty && withoutBirthday.isEmpty
-          ? const _Empty()
-          : ListView(
-              padding: EdgeInsets.fromLTRB(
-                LuqaSpacing.lg,
-                LuqaSpacing.sm,
-                LuqaSpacing.lg,
-                LuqaSpacing.section + MediaQuery.paddingOf(context).bottom,
-              ),
-              children: [
-                if (birthdays.isEmpty)
-                  Text(
-                    'No birthdays recorded yet.',
-                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                for (var index = 0; index < birthdays.length; index += 1) ...[
-                  if (index == 0 ||
-                      birthdays[index].date.month !=
-                          birthdays[index - 1].date.month)
-                    _MonthHeading(month: birthdays[index].date.month),
-                  PersonRow(
-                    key: ValueKey('birthday-${birthdays[index].person.id}'),
-                    person: birthdays[index].person,
-                    detail: _detail(birthdays[index]),
-                    trailing: _DayMark(date: birthdays[index].date),
-                    onTap: () =>
-                        context.push('/people/${birthdays[index].person.id}'),
-                  ),
-                ],
-                if (withoutBirthday.isNotEmpty) ...[
-                  const SizedBox(height: LuqaSpacing.section),
-                  Text(
-                    'No birthday on file',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: LuqaSpacing.sm),
-                  for (final person in withoutBirthday)
-                    PersonRow(
-                      key: ValueKey('no-birthday-${person.id}'),
-                      person: person,
-                      onTap: () => context.push('/people/${person.id}'),
-                    ),
-                ],
-              ],
+    if (birthdays.isEmpty && withoutBirthday.isEmpty) return const _Empty();
+
+    return ListView(
+      padding: EdgeInsets.fromLTRB(
+        LuqaSpacing.lg,
+        LuqaSpacing.sm,
+        LuqaSpacing.lg,
+        LuqaSpacing.section + MediaQuery.paddingOf(context).bottom,
+      ),
+      children: [
+        if (birthdays.isEmpty)
+          Text(
+            'No birthdays recorded yet.',
+            style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
+          ),
+        for (var index = 0; index < birthdays.length; index += 1) ...[
+          if (index == 0 ||
+              birthdays[index].date.month != birthdays[index - 1].date.month)
+            _MonthHeading(month: birthdays[index].date.month),
+          PersonRow(
+            key: ValueKey('birthday-${birthdays[index].person.id}'),
+            person: birthdays[index].person,
+            detail: _detail(birthdays[index]),
+            trailing: _DayMark(date: birthdays[index].date),
+            onTap: () => context.push('/people/${birthdays[index].person.id}'),
+          ),
+        ],
+        if (withoutBirthday.isNotEmpty) ...[
+          const SizedBox(height: LuqaSpacing.section),
+          Text(
+            'No birthday on file',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: LuqaSpacing.sm),
+          for (final person in withoutBirthday)
+            PersonRow(
+              key: ValueKey('no-birthday-${person.id}'),
+              person: person,
+              onTap: () => context.push('/people/${person.id}'),
+            ),
+        ],
+      ],
     );
   }
 

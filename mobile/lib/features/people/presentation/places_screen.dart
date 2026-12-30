@@ -8,20 +8,34 @@ import 'package:luqa/features/people/domain/person.dart';
 import 'package:luqa/features/people/presentation/widgets/people_map.dart';
 import 'package:luqa/features/people/presentation/widgets/person_row.dart';
 
+/// Who is where, as its own route.
+///
+/// Kept for deep links; the content is the same widget the People tab shows
+/// under its Places lens.
+class PlacesScreen extends StatelessWidget {
+  const PlacesScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Where everyone is')),
+    body: const PlacesView(),
+  );
+}
+
 /// Who is where.
 ///
 /// Two views of one answer. The list works in a basement and is the better
 /// surface for "who is in Hamburg on Thursday"; the map is the better one for
 /// "I have never been to Porto, does anyone live near it". The list is the
 /// default because it is the one that always works.
-class PlacesScreen extends ConsumerStatefulWidget {
-  const PlacesScreen({super.key});
+class PlacesView extends ConsumerStatefulWidget {
+  const PlacesView({super.key});
 
   @override
-  ConsumerState<PlacesScreen> createState() => _PlacesScreenState();
+  ConsumerState<PlacesView> createState() => _PlacesViewState();
 }
 
-class _PlacesScreenState extends ConsumerState<PlacesScreen> {
+class _PlacesViewState extends ConsumerState<PlacesView> {
   bool _mapView = false;
 
   @override
@@ -53,28 +67,42 @@ class _PlacesScreenState extends ConsumerState<PlacesScreen> {
         if (city.isMappable) city,
     ];
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Where everyone is'),
-        actions: [
-          IconButton(
-            key: const ValueKey('places-view-toggle'),
-            tooltip: _mapView ? 'Show the list' : 'Show the map',
-            onPressed: () => setState(() => _mapView = !_mapView),
-            icon: Icon(
-              _mapView ? Icons.format_list_bulleted_rounded : Icons.map_outlined,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // The toggle sits on the content rather than in an app bar, because
+        // this view has to work inside the People tab, which has no app bar.
+        Padding(
+          padding: const EdgeInsets.only(right: LuqaSpacing.sm),
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              key: const ValueKey('places-view-toggle'),
+              onPressed: () => setState(() => _mapView = !_mapView),
+              icon: Icon(
+                _mapView
+                    ? Icons.format_list_bulleted_rounded
+                    : Icons.map_outlined,
+                size: 18,
+              ),
+              label: Text(_mapView ? 'List' : 'Map'),
             ),
           ),
-        ],
-      ),
-      body: _mapView
-          ? _MapView(cities: mappable, unpinned: cities.length - mappable.length)
-          : _CityList(
-              cities: cities,
-              withoutPlace: withoutPlace,
-              now: now,
-              theme: theme,
-            ),
+        ),
+        Expanded(
+          child: _mapView
+              ? _MapView(
+                  cities: mappable,
+                  unpinned: cities.length - mappable.length,
+                )
+              : _CityList(
+                  cities: cities,
+                  withoutPlace: withoutPlace,
+                  now: now,
+                  theme: theme,
+                ),
+        ),
+      ],
     );
   }
 }
@@ -260,9 +288,11 @@ class _CityList extends StatelessWidget {
   String? _reasonToVisit(Person person, DateTime now) {
     final seen = person.lastSeenAt;
     if (seen == null) return null;
-    final days = DateTime(now.year, now.month, now.day)
-        .difference(DateTime(seen.year, seen.month, seen.day))
-        .inDays;
+    final days = DateTime(
+      now.year,
+      now.month,
+      now.day,
+    ).difference(DateTime(seen.year, seen.month, seen.day)).inDays;
     return '${describeElapsed(days)} since you saw them';
   }
 }

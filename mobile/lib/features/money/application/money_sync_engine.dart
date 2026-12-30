@@ -125,6 +125,8 @@ class MoneySyncEngine extends Notifier<SyncState>
             clearCadence: mutation.clearCadence,
             closeness: mutation.closeness,
             clearCloseness: mutation.clearCloseness,
+            lastSeenAt: mutation.lastSeenAt,
+            clearLastSeen: mutation.clearLastSeen,
             connections: mutation.connections,
             archived: mutation.archived,
           ),
