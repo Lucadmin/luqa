@@ -9,9 +9,14 @@ import 'package:luqa/features/gym/domain/gym_models.dart';
 String gymDayLabel(BuildContext context, String dateKey, DateTime now) {
   final date = DateTime.tryParse(dateKey);
   if (date == null) return dateKey;
-  final today = DateTime(now.year, now.month, now.day);
   final day = DateTime(date.year, date.month, date.day);
-  final difference = today.difference(day).inDays;
+  // Counted in UTC, where every day is 24 hours. Local midnights are 23 apart
+  // on the night the clocks go forward, and the day before would be "Today".
+  final difference = DateTime.utc(
+    now.year,
+    now.month,
+    now.day,
+  ).difference(DateTime.utc(date.year, date.month, date.day)).inDays;
   if (difference == 0) return 'Today';
   if (difference == 1) return 'Yesterday';
   final label = MaterialLocalizations.of(context).formatMediumDate(day);
@@ -33,17 +38,22 @@ String gymTimeLabel(BuildContext context, DateTime at) =>
       alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
     );
 
-String gymSessionSummary(GymSession session) {
-  final exerciseCount = session.exercises.length;
-  final setCount = session.completedSetCount;
-  if (exerciseCount == 0) return 'Workout started';
-  final exercises =
-      '$exerciseCount ${exerciseCount == 1 ? 'exercise' : 'exercises'}';
-  final sets = '$setCount ${setCount == 1 ? 'set' : 'sets'}';
-  return '$exercises · $sets';
+/// How long a workout has been going, to the minute.
+String gymElapsedLabel(Duration elapsed) {
+  final minutes = elapsed.isNegative ? 0 : elapsed.inMinutes;
+  if (minutes < 60) return '$minutes min';
+  return '${minutes ~/ 60} h ${minutes % 60} min';
 }
 
-String gymReferenceSummary(GymExercisePoint? point) {
-  if (point == null || point.sets.isEmpty) return '';
-  return point.sets.map(formatGymSet).join(' · ');
-}
+String gymExerciseCount(int count) =>
+    '$count ${count == 1 ? 'exercise' : 'exercises'}';
+
+String gymSetCount(int count) => '$count ${count == 1 ? 'set' : 'sets'}';
+
+String gymReferenceSummary(GymExercisePoint? point) =>
+    point == null ? '' : gymSetsSummary(point.sets);
+
+/// Sets on one line. [raw], the way they were once typed, only stands in where
+/// it could not be read as sets.
+String gymSetsSummary(List<GymSet> sets, {String raw = ''}) =>
+    sets.isEmpty ? raw : sets.map(formatGymSet).join(' · ');

@@ -19,8 +19,20 @@ class GymSyncService {
   final LuqaApi client;
   final GymLocalStore store;
 
-  Future<void> pull() async {
+  Future<void> _last = Future<void>.value();
+
+  /// One at a time, in the order they were asked for. Two at once would let
+  /// the older answer land second, putting old rows and an old cursor back
+  /// over the newer ones.
+  Future<void> pull() {
+    final next = _last.then((_) => _pull()).whenComplete(store.endDelta);
+    _last = next.then((_) {}, onError: (Object _) {});
+    return next;
+  }
+
+  Future<void> _pull() async {
     for (var page = 0; page < maxPages; page++) {
+      store.beginDelta();
       final cursors = <String, String>{};
       for (final name in collections) {
         final saved = await store.cursor(name);
@@ -37,25 +49,30 @@ class GymSyncService {
 
   /// Gyms and exercises land before the workouts that point at them, so the
   /// device is never briefly holding a session whose lifts it cannot name.
+  ///
+  /// A collection the store would not take keeps its cursor and is asked for
+  /// again on the next page.
   Future<bool> _apply(api.SyncCollections page) async {
     var more = false;
 
     final locations = page.gymLocations.orElse(null);
     if (locations != null) {
-      await store.applyLocations(
+      final applied = await store.applyLocations(
         locations.rows.map(gymLocationFromApi).toList(growable: false),
         locations.deleted.toList(growable: false),
       );
-      more |= await _advance(
-        'gymLocations',
-        locations.cursor.orElse(null),
-        locations.hasMore,
-      );
+      more |=
+          !applied ||
+          await _advance(
+            'gymLocations',
+            locations.cursor.orElse(null),
+            locations.hasMore,
+          );
     }
 
     final exercises = page.exercises.orElse(null);
     if (exercises != null) {
-      await store.applyExercises([
+      final applied = await store.applyExercises([
         // The feed sends the stored row; the counts and dates the overview
         // shows are derived from the sessions on this device.
         for (final row in exercises.rows)
@@ -69,24 +86,28 @@ class GymSyncService {
             locationIds: const [],
           ),
       ], exercises.deleted.toList(growable: false));
-      more |= await _advance(
-        'exercises',
-        exercises.cursor.orElse(null),
-        exercises.hasMore,
-      );
+      more |=
+          !applied ||
+          await _advance(
+            'exercises',
+            exercises.cursor.orElse(null),
+            exercises.hasMore,
+          );
     }
 
     final sessions = page.gymSessions.orElse(null);
     if (sessions != null) {
-      await store.applySessions(
+      final applied = await store.applySessions(
         sessions.rows.map(gymSessionFromApi).toList(growable: false),
         sessions.deleted.toList(growable: false),
       );
-      more |= await _advance(
-        'gymSessions',
-        sessions.cursor.orElse(null),
-        sessions.hasMore,
-      );
+      more |=
+          !applied ||
+          await _advance(
+            'gymSessions',
+            sessions.cursor.orElse(null),
+            sessions.hasMore,
+          );
     }
 
     return more;

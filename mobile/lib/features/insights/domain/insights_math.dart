@@ -6,6 +6,18 @@ import 'package:luqa/features/today/domain/sleep_entry.dart';
 import 'package:luqa/features/today/domain/time_entry.dart';
 import 'package:luqa/features/today/domain/timeline_geometry.dart';
 
+/// Midnight of the logical day [value] belongs to, read off the clock face.
+///
+/// Columns start at [startHour] on the wall clock, so membership has to be
+/// decided the same way. Subtracting three hours of elapsed time disagrees
+/// with that on the two nights the clocks change, and a block filed under one
+/// day but drawn in another is drawn nowhere.
+DateTime _logicalDay(DateTime value, int startHour) => DateTime(
+  value.year,
+  value.month,
+  value.hour < startHour ? value.day - 1 : value.day,
+);
+
 /// Local midnight of the week [value] falls in.
 ///
 /// [weekStartsOn] follows the account setting: 0 is Sunday, 1 is Monday.
@@ -32,7 +44,7 @@ DateTime startOfWeek(DateTime value, {int weekStartsOn = 1}) {
   int weekStartsOn = 1,
   int startHour = dayStartHour,
 }) {
-  final today = startOfLogicalDay(now, startHour);
+  final today = _logicalDay(now, startHour);
   final currentWeek = startOfWeek(today, weekStartsOn: weekStartsOn);
   final to = addDays(currentWeek, 7 * (1 + span.weeks * offset));
   return (from: addDays(to, -span.days), to: to);
@@ -54,7 +66,7 @@ InsightsReport buildInsightsReport({
   int startHour = dayStartHour,
 }) {
   final colors = {for (final category in categories) category.id: category};
-  final today = startOfLogicalDay(now, startHour);
+  final today = _logicalDay(now, startHour);
   final previousFrom = addDays(from, -span.days);
 
   // Bucketed by every logical day they touch, in one pass, so a twelve-week
@@ -93,6 +105,22 @@ InsightsReport buildInsightsReport({
   );
   final spanStart = DateTime(from.year, from.month, from.day, startHour);
 
+  // A span still under way is compared with the one before it up to the same
+  // point. Against the whole of it, every Monday would read as a collapse.
+  final sameMoment = DateTime(
+    now.year,
+    now.month,
+    now.day - span.days,
+    now.hour,
+    now.minute,
+  );
+  final underWay = !today.isBefore(from) && today.isBefore(to);
+  final previousEnd = underWay && sameMoment.isBefore(spanStart)
+      ? sameMoment
+      : spanStart;
+  // What the whole previous span held, which decides only what counts as new.
+  final trackedBefore = <String?>{};
+
   for (final entry in entries) {
     final end = entry.end ?? now;
     if (!end.isAfter(entry.start)) continue;
@@ -100,7 +128,15 @@ InsightsReport buildInsightsReport({
 
     // The previous span is only ever a total, so it is folded in on the way
     // past rather than by building a second wall nobody looks at.
-    final overlap = _overlapMinutes(entry.start, end, previousStart, spanStart);
+    if (_overlapMinutes(entry.start, end, previousStart, spanStart) > 0) {
+      trackedBefore.add(entry.categoryId);
+    }
+    final overlap = _overlapMinutes(
+      entry.start,
+      end,
+      previousStart,
+      previousEnd,
+    );
     if (overlap > 0) {
       previousTrackedMinutes += overlap;
       previousByCategory[entry.categoryId] =
@@ -142,7 +178,7 @@ InsightsReport buildInsightsReport({
       final stop = end.isBefore(dayEnd) ? end : dayEnd;
       if (!stop.isAfter(start)) continue;
 
-      final minutes = stop.difference(start).inMinutes.toDouble();
+      final minutes = stop.difference(start).inSeconds / 60;
       final category = entry.categoryId == null
           ? null
           : colors[entry.categoryId];
@@ -175,7 +211,7 @@ InsightsReport buildInsightsReport({
       // longest thing you did is a fact about the block, and a session that
       // ran through three in the morning did not stop there.
       final whole = end.difference(entry.start).inMinutes.toDouble();
-      if (startOfLogicalDay(entry.start, startHour) == day) {
+      if (_logicalDay(entry.start, startHour) == day) {
         final began = entry.start.difference(dayStart).inSeconds / 60;
         final finished = end.difference(dayStart).inSeconds / 60;
         if (firstStart == null || began < firstStart) firstStart = began;
@@ -233,15 +269,24 @@ InsightsReport buildInsightsReport({
 
     trackedMinutes += dayTracked;
     sleepMinutes += daySleep;
-    accountedMinutes += accounted;
 
     if (!isFuture) {
       elapsedDays++;
       // Today has only happened up to now, so counting the rest of it as
       // unaccounted for would make every afternoon look like a bad day.
-      elapsedMinutes += isToday
+      final passed = isToday
           ? math.min(spanMinutes, now.difference(dayStart).inMinutes.toDouble())
           : spanMinutes;
+      elapsedMinutes += passed;
+      // Only what has happened by now: a block planned for this evening is
+      // not part of the time that has passed.
+      accountedMinutes += isToday
+          ? _unionMinutes([
+              for (final span in [...busy, ...nights])
+                if (span.from < passed)
+                  MinuteSpan(span.from, math.min(span.to, passed)),
+            ])
+          : accounted;
     }
     if (dayTracked > 0) {
       daysTracked++;
@@ -268,6 +313,7 @@ InsightsReport buildInsightsReport({
         colorValue: id == null ? null : colors[id]?.colorValue,
         minutes: trackedByCategory[id] ?? 0,
         previousMinutes: previousByCategory[id] ?? 0,
+        trackedBefore: trackedBefore.contains(id),
       ),
   ]..sort((a, b) => b.minutes.compareTo(a.minutes));
 
@@ -359,8 +405,8 @@ InsightsFacts _buildFacts({
   final nights = [
     for (final session in sleep)
       if (!session.isNap &&
-          !startOfLogicalDay(session.start, startHour).isBefore(from) &&
-          startOfLogicalDay(session.start, startHour).isBefore(to))
+          !_logicalDay(session.start, startHour).isBefore(from) &&
+          _logicalDay(session.start, startHour).isBefore(to))
         session,
   ];
 
@@ -373,7 +419,7 @@ InsightsFacts _buildFacts({
         session.midpoint ??
         session.start.add(session.end.difference(session.start) ~/ 2);
     final minutes = minutesSinceMidnight(midpoint);
-    final bedtime = startOfLogicalDay(session.start, startHour).weekday;
+    final bedtime = _logicalDay(session.start, startHour).weekday;
     if (bedtime == DateTime.friday || bedtime == DateTime.saturday) {
       weekendMidpoints.add(minutes);
     } else {
@@ -422,10 +468,10 @@ void _bucket<T>(
   DateTime to,
   int startHour,
 ) {
-  var day = startOfLogicalDay(start, startHour);
+  var day = _logicalDay(start, startHour);
   // The last day it touches. An instant exactly on a day start belongs to the
   // day beginning there, not to the one it closes.
-  final last = startOfLogicalDay(
+  final last = _logicalDay(
     end.subtract(const Duration(microseconds: 1)),
     startHour,
   );

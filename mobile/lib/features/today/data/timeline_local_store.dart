@@ -177,6 +177,7 @@ class TimelineLocalStore {
   }
 
   Future<void> forget(String table, String id) async {
+    _landed?.add(id);
     final db = await _db;
     await db.delete(
       table,
@@ -186,6 +187,7 @@ class TimelineLocalStore {
   }
 
   Future<void> settle(String table, String id) async {
+    _landed?.add(id);
     final db = await _db;
     await db.update(
       table,
@@ -193,6 +195,14 @@ class TimelineLocalStore {
       where: 'namespace = ? AND id = ?',
       whereArgs: [namespace, id],
     );
+  }
+
+  /// Takes the server's answer to a write as the row, now that nothing here is
+  /// newer than it. The answer also carries whatever another device changed on
+  /// the same block in the meantime.
+  Future<void> land(TimeEntry entry) async {
+    _landed?.add(entry.id);
+    await putEntry(entry, pending: false);
   }
 
   /// The server matched a category by name and kept its own id. Every block
@@ -206,12 +216,29 @@ class TimelineLocalStore {
     );
     final db = await _db;
     await db.transaction((txn) async {
-      await txn.update(
+      // The server's row may already be here: a pull can bring it down before
+      // the queue gets as far as asking. Renaming onto it would break the
+      // primary key, and the queue would retry that for ever.
+      final known = await txn.query(
         'timeline_category',
-        {'id': to},
+        columns: ['id'],
         where: 'namespace = ? AND id = ?',
-        whereArgs: [namespace, from],
+        whereArgs: [namespace, to],
       );
+      if (known.isEmpty) {
+        await txn.update(
+          'timeline_category',
+          {'id': to},
+          where: 'namespace = ? AND id = ?',
+          whereArgs: [namespace, from],
+        );
+      } else {
+        await txn.delete(
+          'timeline_category',
+          where: 'namespace = ? AND id = ?',
+          whereArgs: [namespace, from],
+        );
+      }
       await txn.update(
         'timeline_entry',
         {'category_id': to},
@@ -227,7 +254,43 @@ class TimelineLocalStore {
       ? null
       : _store.resolveId(namespace: namespace, kind: 'category', id: id);
 
+  /// The ids these people are known by now. A person added on this device
+  /// takes the server's id once it has been matched by name, and a tag made
+  /// before that still names the old one.
+  Future<List<String>> resolvePersonIds(List<String> ids) async => [
+    for (final id in ids)
+      await _store.resolveId(namespace: namespace, kind: 'person', id: id),
+  ];
+
+  /// The server would not create [id]. The blocks filed under it stay, without
+  /// it.
+  Future<void> dropCategory(String id) async {
+    final db = await _db;
+    await db.transaction((txn) async {
+      await txn.delete(
+        'timeline_category',
+        where: 'namespace = ? AND id = ?',
+        whereArgs: [namespace, id],
+      );
+      await txn.update(
+        'timeline_entry',
+        {'category_id': null},
+        where: 'namespace = ? AND category_id = ?',
+        whereArgs: [namespace, id],
+      );
+    });
+  }
+
   // ------------------------------------------------------------ delta sync
+
+  /// Rows whose write reached the server since the page now on its way was
+  /// asked for. That page may still describe them as they were before it.
+  Set<String>? _landed;
+
+  /// Starts remembering which writes land, until [endPage].
+  void beginPage() => _landed = {};
+
+  void endPage() => _landed = null;
 
   Future<Set<String>> _pendingIds(DatabaseExecutor db, String table) async {
     final rows = await db.query(
@@ -246,7 +309,10 @@ class TimelineLocalStore {
   }) async {
     final db = await _db;
     await db.transaction((txn) async {
-      final pending = await _pendingIds(txn, 'timeline_category');
+      final pending = {
+        ...await _pendingIds(txn, 'timeline_category'),
+        ...?_landed,
+      };
       for (final category in rows) {
         if (pending.contains(category.id)) continue;
         await putCategory(
@@ -263,7 +329,10 @@ class TimelineLocalStore {
   Future<void> applyEntries(List<TimeEntry> rows, List<String> deleted) async {
     final db = await _db;
     await db.transaction((txn) async {
-      final pending = await _pendingIds(txn, 'timeline_entry');
+      final pending = {
+        ...await _pendingIds(txn, 'timeline_entry'),
+        ...?_landed,
+      };
       for (final entry in rows) {
         if (pending.contains(entry.id)) continue;
         await putEntry(entry, pending: false, txn: txn);
@@ -324,6 +393,20 @@ class TimelineLocalStore {
       'collection': collection,
       'cursor': cursor,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  /// Asks for the whole collection again on the next pull.
+  ///
+  /// The delta only carries rows that changed, so a server copy this device
+  /// skipped over — because its own edit was in the way, and that edit has now
+  /// been refused — would otherwise never be sent again.
+  Future<void> rewind(String collection) async {
+    final db = await _db;
+    await db.delete(
+      'sync_cursor',
+      where: 'namespace = ? AND collection = ?',
+      whereArgs: [namespace, collection],
+    );
   }
 
   // ------------------------------------------------------------- internals

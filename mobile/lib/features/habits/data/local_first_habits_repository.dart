@@ -36,6 +36,8 @@ class LocalFirstHabitsRepository implements HabitsRepository {
   @override
   Future<List<Habit>> loadHabits() async {
     await queue.ready;
+    // The day boundaries are read along with the habits counted against them.
+    await sync.restoreSettings();
     return store.habits();
   }
 
@@ -91,9 +93,21 @@ class LocalFirstHabitsRepository implements HabitsRepository {
     return habit;
   }
 
+  /// The id a habit goes by now. A screen can still be holding the one this
+  /// device invented after the server has replaced it.
+  Future<String> _currentId(String id) => store.resolveId(id);
+
   @override
-  Future<Habit> saveHabit(Habit habit) async {
+  Future<Habit> saveHabit(Habit edited) async {
     await queue.ready;
+    final habit =
+        (remapHabitId(
+                  [UpdateHabit(habit: edited, name: null, queuedAt: _now())],
+                  edited.id,
+                  await _currentId(edited.id),
+                ).single
+                as UpdateHabit)
+            .habit;
     await _write(
       UpdateHabit(habit: habit, name: habit.name, queuedAt: _now()),
       () => store.putHabit(habit),
@@ -102,8 +116,9 @@ class LocalFirstHabitsRepository implements HabitsRepository {
   }
 
   @override
-  Future<void> archiveHabit(String id) async {
+  Future<void> archiveHabit(String habitId) async {
     await queue.ready;
+    final id = await _currentId(habitId);
     final habit = await store.habit(id);
     // Archived rather than removed, here as on the server: the logs behind a
     // habit are a record of a stretch of someone's life.
@@ -117,8 +132,9 @@ class LocalFirstHabitsRepository implements HabitsRepository {
   }
 
   @override
-  Future<void> reorderHabits(List<String> ids) async {
+  Future<void> reorderHabits(List<String> named) async {
     await queue.ready;
+    final ids = [for (final id in named) await _currentId(id)];
     await _write(
       ReorderHabits(ids: ids, queuedAt: _now()),
       () => store.putOrder(ids),
@@ -126,8 +142,16 @@ class LocalFirstHabitsRepository implements HabitsRepository {
   }
 
   @override
-  Future<HabitLog> writeLog(HabitLog log) async {
+  Future<HabitLog> writeLog(HabitLog written) async {
     await queue.ready;
+    final log =
+        (remapHabitId(
+                  [WriteHabitLog(log: written, queuedAt: _now())],
+                  written.habitId,
+                  await _currentId(written.habitId),
+                ).single
+                as WriteHabitLog)
+            .log;
     await _write(
       WriteHabitLog(log: log, queuedAt: _now()),
       () => store.putLog(log),

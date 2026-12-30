@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:luqa/app/luqa_app.dart';
+import 'package:luqa/app/luqa_root.dart';
+import 'package:luqa/app/theme_mode_controller.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  runApp(const ProviderScope(child: LuqaApp()));
+  // The launch screen stays up for this, so the first frame is already in the
+  // right theme.
+  runApp(LuqaRoot(initialThemeMode: await ThemeModeStore.read()));
 }

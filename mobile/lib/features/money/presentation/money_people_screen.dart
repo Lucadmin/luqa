@@ -119,7 +119,12 @@ class _PersonRow extends ConsumerWidget {
       else
         'Shares equally',
       if (balance.balanceCents != 0)
-        formatMoney(balance.balanceCents, currency, signed: true, compact: true),
+        formatMoney(
+          balance.balanceCents,
+          currency,
+          signed: true,
+          compact: true,
+        ),
     ];
 
     return InkWell(
@@ -202,7 +207,12 @@ class _PersonRow extends ConsumerWidget {
     WidgetRef ref,
     Person person,
   ) async {
-    final hasHistory = balance.balanceCents != 0 || balance.coveredCents != 0;
+    // Settled is not the same as never having owed anything: the bills that
+    // came out even are history too.
+    final hasHistory =
+        balance.lastActivity != null ||
+        balance.balanceCents != 0 ||
+        balance.coveredCents != 0;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(

@@ -28,15 +28,15 @@ nobody should ever have to use.
 People is the roster and the reason to open it is almost always a name.
 
 The screen therefore has no filled primary action. Money's focal object is a
-number, Today's is a timeline; People's is a single line stating who needs
-attention right now — the next birthday, or the person you have gone longest
-without seeing — above a continuous list of everyone. Search is the real verb.
+number, Today's is a timeline; People's is the list of everyone, with search
+directly above it. Search is the real verb. Between the two, at most three rows
+say who needs attention: the next birthdays and the people you have gone
+longest without seeing.
 
 This is deliberate restraint. `Add person` is a rare action once Google
 Contacts is connected, and promoting it to a filled button would make the tab
-look like a CRM. It is not, however, allowed to be hard: adding is the first
-row of the roster, shaped like the rows around it, and a search that matches
-nobody turns that row into `Add "Tessa Lund"` — one tap creates them and opens
+look like a CRM. It is not, however, allowed to be hard: adding is an
+icon in the header, and a search that matches nobody offers `Add "Tessa Lund"` — one tap creates them and opens
 their page, because the commonest reason to be adding somebody is having just
 looked for them. The full sheet is a name field and nothing else until `More`
 is tapped.
@@ -50,40 +50,33 @@ time, never a red badge, never a score, never a notification in v1.
 ```text
 system status bar
 
-People                                            avatar
+People                                      add   avatar
 
- All      Birthdays      Places      Circle
- ───
-
-Next birthday
-Mira Hensel
-in 12 days · turns 29
+[ All  |  Birthdays  |  Places  |  Circle ]
 
 ⌕ Search people
 
-Been a while
-  Jonas Brehm      5 months          every 2 months
-  Tessa Lund      11 months          every 6 months
+Coming up
+  ● MH  Mira Hensel        birthday in 12 days · turns 29
+  ● TL  Tessa Lund         11 months, aiming for 6
 
 Everyone                                          38
-  ⊕     Add someone
-  ● AH  Alina Hoeck        Munich · birthday 4 Sep
+  ● AH  Alina Hoeck        Munich
   ● JB  Jonas Brehm        Berlin
-  ● MH  Mira Hensel        Munich · owes you 24,00 €
+  ● MH  Mira Hensel        Munich
   ● PS  Piet Sanders       Hamburg
   ...
 
 Today         Gym         Money         People       Insights
 ```
 
-The focal line is the display role, exactly as the money tab's net position is.
-It falls back in order: a birthday inside 30 days, then the longest-overdue
-person, then the roster count when neither applies. One of them, never two.
-It steps aside while there is a search query, because whose birthday is next is
-not an answer to "where is Tessa".
+`Coming up` merges the next birthdays with whoever is past their rhythm, in at
+most three rows. It is omitted entirely when nobody is due, and steps aside
+while there is a search query, because whose birthday is next is not an answer
+to "where is Tessa". Nobody's name is set at display size: a birthday is worth
+a row, not the top of the page.
 
-`Been a while` is omitted entirely when nobody is. Rows are a continuous
-surface with dividers, not a card per person.
+Rows are a continuous surface with dividers, not a card per person.
 
 ### Lenses, not destinations
 
@@ -94,16 +87,15 @@ one arrived with its own app bar, its own title and its own idea of where its
 controls lived.
 
 They are now four lenses on one roster — `All`, `Birthdays`, `Places`,
-`Circle` — switched by a row of words with a rule under the chosen one. Nothing
+`Circle` — switched by the same `LuqaSegments` as everywhere else. Nothing
 new was written to do it: each screen's body became a widget (`BirthdaysView`,
 `PlacesView`, `ConnectionsView`) that the tab embeds and the old route still
 wraps in a `Scaffold`, so `/people/birthdays`, `/people/places` and
 `/people/connections` keep working as deep links.
 
-Two rules keep the switcher from becoming the loudest thing on screen: the
-words are short enough that all four fit across a phone at once — a fourth
-lens that has to be scrolled to is a feature nobody finds — and the bar carries
-no icons, no fill, and no count badges.
+The words are short enough that all four fit across a phone at once, because a
+lens that has to be scrolled to is a feature nobody finds. The control carries
+no icons and no count badges.
 
 Search is permanently on screen at the top of the roster rather than behind a
 magnifier. A tab whose only verb is hidden reads as a tab with nothing to do.
@@ -453,15 +445,20 @@ as the money facet, linked from here.
 1. Header — avatar, name, nickname, primary city. Tapping it opens the one
    sheet that still edits several fields at once, because a name, a nickname, a
    colour and a glyph are one thought: what this person looks like in a list.
-2. One focal line — birthday countdown when inside 30 days, otherwise last seen.
-3. Facts — last seen, birthday, stay in touch, closeness. Each row opens the
-   sheet or picker for that one fact.
-4. Balance — one row, linking into the existing ledger, shown only when nonzero.
-5. Notes — newest first, add inline, pinned notes on top.
-6. Gift ideas — with a `given` state, surfaced by the birthday countdown.
-7. Together — shared timeline entries.
-8. Places, and then the read-only remainder: channels and the Google link
-   state, which this screen reports rather than sets.
+2. One line of what matters now — birthday countdown when inside 30 days,
+   otherwise last seen — with `Seen today` beside it.
+3. Balance — one row, linking into the existing ledger, shown only when nonzero.
+4. Notes — newest first, pinned notes on top, written in a sheet that asks
+   before throwing a half-written one away.
+5. Gift ideas — with a `given` state, surfaced by the birthday countdown.
+6. Connections.
+7. Facts — last seen, birthday, stay in touch, closeness, places. Each row
+   opens the sheet or picker for that one fact.
+8. Together — shared timeline entries — and then the read-only remainder:
+   channels and the Google link state, which this screen reports rather than
+   sets.
+
+What is read most often comes first; what is set once comes last.
 
 Archive and delete live in the app bar's overflow. Delete asks first and says
 what archiving would do instead, because one of them keeps the money history

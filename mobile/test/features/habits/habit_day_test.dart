@@ -82,7 +82,11 @@ void main() {
     });
 
     test('reads a count from the day\'s own log', () {
-      final water = named('water', goalType: HabitGoalType.count, targetCount: 4);
+      final water = named(
+        'water',
+        goalType: HabitGoalType.count,
+        targetCount: 4,
+      );
       final day = resolveHabitDay(
         habits: [water],
         dateKey: wednesday,
@@ -269,11 +273,7 @@ void main() {
         log('shave', '2026-03-11', count: 1),
         log('shave', '2026-03-13', count: 1),
       ]);
-      expect(dueOn(week, facts), [
-        '2026-03-09',
-        '2026-03-11',
-        '2026-03-13',
-      ]);
+      expect(dueOn(week, facts), ['2026-03-09', '2026-03-11', '2026-03-13']);
     });
 
     test('missing a turn shifts every turn after it', () {
@@ -336,53 +336,44 @@ void main() {
 
   group('trackedByCategory', () {
     test('buckets a late-night block into the day it began', () {
-      final tracked = trackedByCategory(
-        [
-          TimeEntry(
-            id: 'e1',
-            description: 'Reading',
-            categoryId: 'books',
-            // 23:30 on the 11th, running into the 12th.
-            start: DateTime(2026, 3, 11, 23, 30),
-            end: DateTime(2026, 3, 12, 0, 30),
-          ),
-        ],
-        dayStartHour: 3,
-      );
+      final tracked = trackedByCategory([
+        TimeEntry(
+          id: 'e1',
+          description: 'Reading',
+          categoryId: 'books',
+          // 23:30 on the 11th, running into the 12th.
+          start: DateTime(2026, 3, 11, 23, 30),
+          end: DateTime(2026, 3, 12, 0, 30),
+        ),
+      ], dayStartHour: 3);
 
       expect(tracked.seconds['books|2026-03-11'], 3600);
       expect(tracked.seconds.containsKey('books|2026-03-12'), isFalse);
     });
 
     test('ignores blocks with no category at all', () {
-      final tracked = trackedByCategory(
-        [
-          TimeEntry(
-            id: 'e1',
-            description: 'Something',
-            categoryId: null,
-            start: DateTime(2026, 3, 11, 9),
-            end: DateTime(2026, 3, 11, 10),
-          ),
-        ],
-        dayStartHour: 3,
-      );
+      final tracked = trackedByCategory([
+        TimeEntry(
+          id: 'e1',
+          description: 'Something',
+          categoryId: null,
+          start: DateTime(2026, 3, 11, 9),
+          end: DateTime(2026, 3, 11, 10),
+        ),
+      ], dayStartHour: 3);
       expect(tracked.seconds, isEmpty);
     });
 
     test('keeps a running block out of the banked total', () {
-      final tracked = trackedByCategory(
-        [
-          TimeEntry(
-            id: 'e1',
-            description: 'Deep work',
-            categoryId: 'deep-work',
-            start: DateTime(2026, 3, 11, 9),
-            end: null,
-          ),
-        ],
-        dayStartHour: 3,
-      );
+      final tracked = trackedByCategory([
+        TimeEntry(
+          id: 'e1',
+          description: 'Deep work',
+          categoryId: 'deep-work',
+          start: DateTime(2026, 3, 11, 9),
+          end: null,
+        ),
+      ], dayStartHour: 3);
       expect(tracked.seconds, isEmpty);
       expect(tracked.running['deep-work'], DateTime(2026, 3, 11, 9));
     });

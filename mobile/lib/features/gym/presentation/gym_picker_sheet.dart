@@ -18,6 +18,7 @@ Future<GymPickerResult?> showGymPickerSheet(
 }) {
   return showModalBottomSheet<GymPickerResult>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     builder: (context) => _GymPickerSheet(
@@ -44,7 +45,9 @@ class _GymPickerSheet extends StatelessWidget {
     final active = locations
         .where((location) => !location.archived || location.id == selectedId)
         .toList(growable: false);
-    return Padding(
+    // Scrolls, because a list of gyms has no upper bound and neither does the
+    // text size.
+    return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(
         LuqaSpacing.xl,
         LuqaSpacing.sm,
@@ -113,8 +116,8 @@ class _GymRow extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(LuqaRadii.control),
-      child: SizedBox(
-        height: 64,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 64),
         child: Row(
           children: [
             Container(
@@ -169,8 +172,8 @@ class _PlainRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
-      child: SizedBox(
-        height: 64,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 64),
         child: Row(
           children: [
             const SizedBox(width: 34),

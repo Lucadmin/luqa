@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:luqa/features/gym/data/gym_repository.dart';
+import 'package:luqa/features/gym/domain/gym_math.dart';
 import 'package:luqa/features/gym/domain/gym_models.dart';
 
 class FakeGymRepository implements GymRepository {
@@ -190,12 +191,195 @@ class FakeGymRepository implements GymRepository {
     );
   }
 
+  /// A realistic week for the rendered screens: several exercises a workout,
+  /// sets already entered, last-time values to type over and enough history to
+  /// draw a line through. [sample] stays as small as the other tests need it.
+  factory FakeGymRepository.week({bool training = true}) {
+    final base = FakeGymRepository.sample();
+    final exercises = [
+      _trained('lat-pulldown', 'Lat pulldown', '2026-08-25'),
+      _trained('seated-row', 'Seated row', '2026-08-25'),
+      _trained('chest-press', 'Chest press', '2026-08-25'),
+      _trained('shoulder-press', 'Shoulder press', '2026-08-25'),
+      _trained('curl', 'Biceps curl', '2026-08-25'),
+      _trained('leg-press', 'Leg press', '2026-08-22'),
+      _trained('rdl', 'Romanian deadlift', '2026-08-22'),
+    ];
+
+    final current = GymSession(
+      id: 'current-workout',
+      dateKey: '2026-08-27',
+      locationId: 'luqa-gym',
+      notes: '',
+      exercises: [
+        _done('lat-pulldown', 'Lat pulldown', const [
+          (75, 10),
+          (null, null),
+          (null, null),
+        ]),
+        _done('seated-row', 'Seated row', const [(60, 10), (60, 9)]),
+        _done('chest-press', 'Chest press', const []),
+      ],
+      createdAt: DateTime(2026, 8, 27, 14, 18),
+      updatedAt: DateTime(2026, 8, 27, 15),
+      endedAt: null,
+    );
+    final sessions = [
+      _past('tue', 25, 'luqa-gym', [
+        _done('lat-pulldown', 'Lat pulldown', const [
+          (72.5, 10),
+          (72.5, 9),
+          (70, 11),
+        ]),
+        _done('seated-row', 'Seated row', const [(60, 10), (60, 10)]),
+        _done('chest-press', 'Chest press', const [(52.5, 8), (50, 9)]),
+        _done('shoulder-press', 'Shoulder press', const [(32.5, 10)]),
+        _done('curl', 'Biceps curl', const [(15, 12)]),
+      ]),
+      _past('sat', 22, 'mcfit', [
+        _done('leg-press', 'Leg press', const [(160, 10), (160, 8)]),
+        _done('rdl', 'Romanian deadlift', const [(82.5, 8), (80, 8)]),
+        _done('curl', 'Biceps curl', const [(14, 12)]),
+      ]),
+      _past('thu', 20, 'mcfit', [
+        _done('lat-pulldown', 'Lat pulldown', const [(65, 12), (65, 10)]),
+        _done('chest-press', 'Chest press', const [(45, 10)]),
+      ]),
+      for (final day in const [17, 13, 10, 6, 3])
+        _past('aug-$day', day, 'luqa-gym', [
+          _done('lat-pulldown', 'Lat pulldown', const [(67.5, 10)]),
+          _done('seated-row', 'Seated row', const [(55, 10)]),
+        ]),
+    ];
+
+    final references = <GymExerciseReference>[];
+    final seen = <String>{};
+    for (final session in sessions) {
+      for (final exercise in session.exercises) {
+        if (!seen.add('${exercise.exerciseId}:${session.locationId}')) continue;
+        references.add(
+          GymExerciseReference(
+            exerciseId: exercise.exerciseId,
+            sessionId: session.id,
+            dateKey: session.dateKey,
+            locationId: session.locationId,
+            raw: exercise.raw,
+            notes: '',
+            sets: exercise.sets,
+          ),
+        );
+      }
+    }
+
+    final luqa = [
+      _point(3, 'luqa-gym', const [(65, 10), (65, 9)]),
+      _point(10, 'luqa-gym', const [(67.5, 10), (65, 10)]),
+      _point(17, 'luqa-gym', const [(70, 9), (67.5, 10)]),
+      _point(25, 'luqa-gym', const [(72.5, 10), (72.5, 9), (70, 11)]),
+    ];
+    final mcFit = [
+      _point(6, 'mcfit', const [(60, 10)]),
+      _point(20, 'mcfit', const [(65, 12), (65, 10)]),
+    ];
+    GymExerciseHistory history(List<GymExercisePoint> points) =>
+        GymExerciseHistory(
+          exercise: exercises.first,
+          points: points,
+          bestEver: 96.67,
+          heaviest: 72.5,
+        );
+
+    return FakeGymRepository(
+      overview: base.overview.copyWith(
+        exercises: exercises,
+        recentReferences: references,
+        sessions: [if (training) current, ...sessions],
+        totalSessions: sessions.length + (training ? 1 : 0),
+      ),
+      histories: {
+        'lat-pulldown:all': history(
+          [...luqa, ...mcFit]..sort((a, b) => a.dateKey.compareTo(b.dateKey)),
+        ),
+        'lat-pulldown:luqa-gym': history(luqa),
+        'lat-pulldown:mcfit': history(mcFit),
+      },
+    );
+  }
+
+  static GymExercise _trained(String id, String name, String last) =>
+      GymExercise(
+        id: id,
+        name: name,
+        notes: '',
+        archived: false,
+        sessionCount: 5,
+        lastPerformed: last,
+        locationIds: const ['luqa-gym', 'mcfit'],
+      );
+
+  static List<GymSet> _sets(List<(double?, int?)> values) => [
+    for (final (weight, reps) in values)
+      GymSet(weight: weight, reps: reps, note: null),
+  ];
+
+  static GymSessionExercise _done(
+    String id,
+    String name,
+    List<(double?, int?)> values,
+  ) => GymSessionExercise(
+    id: 'entry-$id',
+    exerciseId: id,
+    name: name,
+    order: 0,
+    raw: formatSetLine(_sets(values)),
+    notes: '',
+    sets: _sets(values),
+  );
+
+  static GymSession _past(
+    String id,
+    int day,
+    String locationId,
+    List<GymSessionExercise> exercises,
+  ) => GymSession(
+    id: id,
+    dateKey: '2026-08-${day.toString().padLeft(2, '0')}',
+    locationId: locationId,
+    notes: '',
+    exercises: exercises,
+    createdAt: DateTime(2026, 8, day, 15),
+    updatedAt: DateTime(2026, 8, day, 16),
+    endedAt: DateTime(2026, 8, day, 16),
+  );
+
+  static GymExercisePoint _point(
+    int day,
+    String locationId,
+    List<(double?, int?)> values,
+  ) {
+    final sets = _sets(values);
+    return GymExercisePoint(
+      sessionId: 'point-$locationId-$day',
+      dateKey: '2026-08-${day.toString().padLeft(2, '0')}',
+      locationId: locationId,
+      raw: formatSetLine(sets),
+      notes: '',
+      sets: sets,
+      topWeight: topWeight(sets),
+      bestOneRepMax: bestOneRepMax(sets),
+      totalReps: totalReps(sets),
+      volume: totalVolume(sets),
+      isPersonalRecord: false,
+    );
+  }
+
   GymOverview overview;
   final Map<String, GymExerciseHistory> histories;
   final List<String> deletedSessionIds = [];
   final List<String> deletedExerciseIds = [];
   int saves = 0;
   Object? saveError;
+  Object? locationError;
   Completer<void>? saveStarted;
   Future<void>? saveGate;
   final List<({String id, DateTime? endedAt})> endedSessions = [];
@@ -410,6 +594,8 @@ class FakeGymRepository implements GymRepository {
     required String code,
     required int colorValue,
   }) async {
+    final failure = locationError;
+    if (failure != null) throw failure;
     final location = GymLocation(
       id: id ?? 'location-${overview.locations.length}',
       code: code,

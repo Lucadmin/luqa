@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -263,7 +264,141 @@ void main() {
     expect(store.session, isNotNull);
     expect(store.clears, 0);
   });
+
+  test('requests refused side by side share one refresh', () async {
+    final store = MemoryCredentialStore(session: _storedSession(now: now));
+    var refreshes = 0;
+    final client = LuqaApiClient(
+      baseUrl: 'https://luqa.example',
+      credentialStore: store,
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/api/v1/auth/refresh') {
+          refreshes += 1;
+          return _json(_credentialsJson(now: now), 200);
+        }
+        if (request.headers['authorization'] == 'Bearer access-old') {
+          // The second refusal arrives after the first has been dealt with.
+          if (request.url.path == '/api/v1/time-entries') {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+          return http.Response('{"error":{"code":"unauthorized"}}', 401);
+        }
+        return request.url.path == '/api/v1/categories'
+            ? _json({'categories': <Object>[]}, 200)
+            : _json({'entries': <Object>[]}, 200);
+      }),
+      requireHttps: true,
+      now: () => now,
+    );
+
+    await Future.wait([
+      client.listCategories(),
+      client.listTimeEntries(
+        DateTime.utc(2026, 8, 27),
+        DateTime.utc(2026, 8, 28),
+      ),
+    ]);
+
+    expect(refreshes, 1);
+    expect(store.session?.refreshToken, newRefreshToken);
+  });
+
+  test('a request from the last account is not repeated as the next', () async {
+    final store = MemoryCredentialStore(session: _storedSession(now: now));
+    final refused = Completer<void>();
+    final tokens = <String?>[];
+    final client = LuqaApiClient(
+      baseUrl: 'https://luqa.example',
+      credentialStore: store,
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/api/v1/auth/session') {
+          if (request.method == 'DELETE') return http.Response('', 204);
+          return _json({
+            ..._credentialsJson(now: now),
+            'user': {'id': 'user-2', 'email': 'b@example.com', 'name': 'B'},
+          }, 201);
+        }
+        tokens.add(request.headers['authorization']);
+        await refused.future;
+        return http.Response('{"error":{"code":"unauthorized"}}', 401);
+      }),
+      requireHttps: true,
+      now: () => now,
+    );
+
+    final pending = expectLater(
+      client.listCategories(),
+      throwsA(isA<SessionExpiredException>()),
+    );
+    await pumpEventQueue();
+    await client.signOut();
+    await client.signIn(
+      email: 'b@example.com',
+      password: 'secret-password',
+      deviceName: 'Pixel',
+    );
+    refused.complete();
+
+    await pending;
+    expect(tokens, ['Bearer access-old']);
+    expect(store.session?.user.id, 'user-2');
+  });
+
+  for (final status in [403, 429]) {
+    test('a refresh answered with $status keeps the session', () async {
+      final store = MemoryCredentialStore(
+        session: _storedSession(
+          now: now,
+          accessExpiresAt: now.subtract(const Duration(minutes: 1)),
+        ),
+      );
+      final client = LuqaApiClient(
+        baseUrl: 'https://luqa.example',
+        credentialStore: store,
+        httpClient: MockClient((_) async => http.Response('slow', status)),
+        requireHttps: true,
+        now: () => now,
+      );
+
+      await expectLater(
+        client.listCategories(),
+        throwsA(isA<api.ApiException>()),
+      );
+      expect(store.clears, 0);
+    });
+  }
+
+  testWidgets('a request nobody answers gives up and keeps the session', (
+    tester,
+  ) async {
+    final store = MemoryCredentialStore(session: _storedSession(now: now));
+    final client = LuqaApiClient(
+      baseUrl: 'https://luqa.example',
+      credentialStore: store,
+      httpClient: MockClient((_) => Completer<http.Response>().future),
+      requireHttps: true,
+      now: () => now,
+    );
+    Object? failure;
+    unawaited(
+      client.listCategories().then<void>(
+        (_) {},
+        onError: (Object error) => failure = error,
+      ),
+    );
+
+    await tester.pump(const Duration(minutes: 2));
+
+    expect(failure, isA<TimeoutException>());
+    expect(store.clears, 0);
+  });
 }
+
+http.Response _json(Object body, int status) => http.Response(
+  jsonEncode(body),
+  status,
+  headers: {'content-type': 'application/json'},
+);
 
 Map<String, Object?> _credentialsJson({required DateTime now}) => {
   'user': {'id': 'user-1', 'email': 'luca@example.com', 'name': 'Luca'},

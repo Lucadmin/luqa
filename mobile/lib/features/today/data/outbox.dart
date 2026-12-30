@@ -27,6 +27,16 @@ sealed class TimelineMutation implements PendingMutation {
   };
 
   static TimelineMutation? fromJson(Map<String, Object?> json) {
+    try {
+      return _decode(json);
+    } on Object {
+      // Skipped on its own. Thrown from here it would fail the read of the
+      // whole queue, and every other unsent change would go with it.
+      return null;
+    }
+  }
+
+  static TimelineMutation? _decode(Map<String, Object?> json) {
     final queuedAt = DateTime.tryParse(json['queuedAt'] as String? ?? '');
     if (queuedAt == null) return null;
     return switch (json['op']) {
@@ -136,6 +146,11 @@ final class CreateCategory extends TimelineMutation {
 /// drawn, nudged twice and then deleted while offline must reach the server as
 /// nothing at all, not as four requests racing to describe a row that no longer
 /// exists.
+///
+/// Nothing the server may already have acted on should be handed in: a create
+/// repeated under the same id is answered with the row it made the first time,
+/// so anything folded into it by then would be acknowledged and lost. The sync
+/// queue keeps those out and lets [next] follow them.
 List<TimelineMutation> foldInto(
   List<TimelineMutation> queue,
   TimelineMutation next,
@@ -385,3 +400,31 @@ List<TimelineMutation> remapCategoryId(
       },
   ];
 }
+
+/// Unfiles whatever is queued under a category the server would not create.
+/// Sent as they are, those blocks would be refused in turn for naming it, and
+/// an hour of somebody's day is worth more than its label.
+List<TimelineMutation> dropCategoryId(
+  List<TimelineMutation> queue,
+  String id,
+) => [
+  for (final pending in queue)
+    switch (pending) {
+      CreateEntry(:final entry) when entry.categoryId == id => CreateEntry(
+        entry: entry.copyWith(clearCategory: true),
+        queuedAt: pending.queuedAt,
+      ),
+      UpdateEntry(:final entryId, :final patch) when patch.categoryId == id =>
+        UpdateEntry(
+          entryId: entryId,
+          patch: EntryPatch(
+            description: patch.description,
+            start: patch.start,
+            end: patch.end,
+            personIds: patch.personIds,
+          ),
+          queuedAt: pending.queuedAt,
+        ),
+      _ => pending,
+    },
+];

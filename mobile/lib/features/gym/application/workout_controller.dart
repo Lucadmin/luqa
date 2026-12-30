@@ -48,6 +48,13 @@ class WorkoutExerciseDraft {
 
   int get completedSetCount => sets.where((set) => set.hasContent).length;
 
+  /// Whether this is the exercise [other] is, going by the name while either
+  /// of them has no id yet.
+  bool isSameAs(WorkoutExerciseDraft other) =>
+      exerciseId != null && other.exerciseId != null
+      ? exerciseId == other.exerciseId
+      : _nameKey(name) == _nameKey(other.name);
+
   WorkoutExerciseDraft copyWith({
     String? exerciseId,
     String? name,
@@ -60,6 +67,10 @@ class WorkoutExerciseDraft {
     sets: sets ?? this.sets,
   );
 }
+
+/// How the server decides that two spellings are the same exercise.
+String _nameKey(String name) =>
+    name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
 
 class WorkoutDraft {
   const WorkoutDraft({
@@ -80,7 +91,7 @@ class WorkoutDraft {
     exercises: [
       for (final exercise in session.exercises)
         WorkoutExerciseDraft(
-          exerciseId: exercise.exerciseId,
+          exerciseId: _knownId(exercise.exerciseId),
           name: exercise.name,
           notes: exercise.notes,
           sets: exercise.sets.isEmpty
@@ -126,9 +137,7 @@ class WorkoutDraft {
         : locationId as String?,
     notes: notes ?? this.notes,
     exercises: exercises ?? this.exercises,
-    endedAt: identical(endedAt, _unset)
-        ? this.endedAt
-        : endedAt as DateTime?,
+    endedAt: identical(endedAt, _unset) ? this.endedAt : endedAt as DateTime?,
   );
 
   GymSessionWrite toWrite() => GymSessionWrite(
@@ -153,6 +162,11 @@ class WorkoutDraft {
     ],
   );
 }
+
+/// An exercise typed by name is kept under a blank id until the server gives
+/// it one. In the editor that is no id at all: sending the blank one back is
+/// refused, and the whole workout is refused with it.
+String? _knownId(String id) => id.isEmpty ? null : id;
 
 const _unset = Object();
 
@@ -275,7 +289,12 @@ class WorkoutController extends Notifier<WorkoutState> {
     });
 
     Future<void>.microtask(load);
-    return WorkoutState(sessionId: _sessionId);
+    // Listening reports what changes from here on, and a queue already
+    // waiting when the workout is opened would read as fully synced.
+    return WorkoutState(
+      sessionId: _sessionId,
+      pendingWrites: ref.read(gymSyncEngineProvider).pending,
+    );
   }
 
   Future<void> load() async {
@@ -292,9 +311,10 @@ class WorkoutController extends Notifier<WorkoutState> {
 
     try {
       final session = await _repository.loadSession(_sessionId);
+      final names = await overview;
       if (!ref.mounted || generation != _loadGeneration) return;
       state = state.copyWith(
-        overview: await overview,
+        overview: names,
         draft: WorkoutDraft.fromSession(session),
         activeExerciseIndex: 0,
         activeHistory: null,
@@ -304,9 +324,10 @@ class WorkoutController extends Notifier<WorkoutState> {
       );
       await _loadActiveHistory();
     } on Object catch (error) {
+      final names = await overview;
       if (!ref.mounted || generation != _loadGeneration) return;
       state = state.copyWith(
-        overview: await overview,
+        overview: names,
         isLoading: false,
         loadError: describeNetworkFailure(
           error,
@@ -314,6 +335,45 @@ class WorkoutController extends Notifier<WorkoutState> {
         ),
       );
     }
+  }
+
+  /// Catches up with the device when the workout's screen is opened again.
+  ///
+  /// This controller outlives the screen, so that a save still running when it
+  /// closes is not cut off. That also means it is holding the workout as it
+  /// was when the screen was last open, and a sync, a merge or the idle window
+  /// may have changed it since. A save sends the whole workout, so typing one
+  /// set into that old copy would undo all of it.
+  Future<void> reopen() async {
+    if (state.isLoading || _abandoned) return;
+    if (state.draft == null || state.loadError != null) return load();
+    // Something typed here never made it to the device. That copy is the
+    // newer one; what is owed is another attempt at saving it.
+    if (state.hasUnsavedChanges || state.isSaving) return flush();
+
+    final revision = state.revision;
+    final GymSession session;
+    final GymOverview overview;
+    try {
+      session = await _repository.loadSession(_sessionId);
+      overview = await _repository.loadOverview();
+    } on Object {
+      if (ref.mounted && revision == state.revision) await load();
+      return;
+    }
+    if (!ref.mounted || revision != state.revision) return;
+
+    final active = state.activeExercise;
+    final draft = WorkoutDraft.fromSession(session);
+    final index = active == null
+        ? -1
+        : draft.exercises.indexWhere((item) => item.isSameAs(active));
+    state = state.copyWith(
+      draft: draft,
+      overview: overview,
+      activeExerciseIndex: index < 0 ? 0 : index,
+    );
+    await _loadActiveHistory();
   }
 
   void selectExercise(int index) {
@@ -342,24 +402,23 @@ class WorkoutController extends Notifier<WorkoutState> {
   void addExercise({GymExercise? exercise, required String name}) {
     final draft = state.draft;
     if (draft == null) return;
-    if (exercise != null) {
-      final existing = draft.exercises.indexWhere(
-        (item) => item.exerciseId == exercise.id,
-      );
-      if (existing >= 0) {
-        selectExercise(existing);
-        return;
-      }
+    final added = WorkoutExerciseDraft(
+      exerciseId: exercise?.id,
+      name: exercise?.name ?? name.trim(),
+      notes: exercise?.notes ?? '',
+      sets: const [WorkoutSetDraft()],
+    );
+    // By name as well as by id: one typed a minute ago has no id yet and is
+    // not in the library either, so it is still offered as a new exercise.
+    final existing = draft.exercises.indexWhere((item) => item.isSameAs(added));
+    if (existing >= 0) {
+      selectExercise(existing);
+      return;
     }
-    final exercises = [
-      ...draft.exercises,
-      WorkoutExerciseDraft(
-        exerciseId: exercise?.id,
-        name: exercise?.name ?? name.trim(),
-        notes: exercise?.notes ?? '',
-        sets: const [WorkoutSetDraft()],
-      ),
-    ];
+    if (exercise != null && exercise.archived) {
+      unawaited(_restoreExercise(exercise.id));
+    }
+    final exercises = [...draft.exercises, added];
     _edit(draft.copyWith(exercises: exercises));
     state = state.copyWith(
       activeExerciseIndex: exercises.length - 1,
@@ -367,6 +426,17 @@ class WorkoutController extends Notifier<WorkoutState> {
       isLoadingHistory: exercise != null,
     );
     if (exercise != null) unawaited(_loadActiveHistory());
+  }
+
+  /// Puts an exercise that was taken out of the library back in, because it
+  /// is being trained again.
+  Future<void> _restoreExercise(String id) async {
+    try {
+      await _repository.updateExercise(id: id, archived: false);
+      await refreshOverview();
+    } on Object {
+      // The workout has it either way. It only stays out of the library.
+    }
   }
 
   void removeActiveExercise() {
@@ -389,12 +459,7 @@ class WorkoutController extends Notifier<WorkoutState> {
     final active = state.activeExercise;
     if (active == null) return;
     _replaceActive(
-      active.copyWith(
-        sets: [
-          ...active.sets,
-          const WorkoutSetDraft(),
-        ],
-      ),
+      active.copyWith(sets: [...active.sets, const WorkoutSetDraft()]),
     );
   }
 
@@ -441,6 +506,9 @@ class WorkoutController extends Notifier<WorkoutState> {
     if (draft == null || _abandoned) return false;
     await flush();
     if (!ref.mounted) return false;
+    // The save failed and has said so. Finishing closes the screen, and with
+    // it the only place those sets still exist.
+    if (state.hasUnsavedChanges) return false;
     final endedAt = finished ? ref.read(gymClockProvider)() : null;
     // On screen straight away; the workout is over whether or not the server
     // has been told, which is the same promise every other write here makes.
@@ -469,6 +537,13 @@ class WorkoutController extends Notifier<WorkoutState> {
     _abandoned = true;
     _autosaveTimer?.cancel();
     _autosaveTimer = null;
+  }
+
+  /// Takes [abandon] back: the workout could not be deleted, so it is still
+  /// here and what is typed into it still counts.
+  void keep() {
+    _abandoned = false;
+    if (state.hasUnsavedChanges) unawaited(flush());
   }
 
   void _edit(WorkoutDraft draft) {
@@ -544,11 +619,16 @@ class WorkoutController extends Notifier<WorkoutState> {
         if (!ref.mounted) return;
         final local = state.draft;
         state = state.copyWith(
-          draft: local == null ? null : _mergeExerciseIds(local, saved),
+          draft: local == null ? null : _adoptIds(local, draft, saved),
           persistedRevision: revision,
           isSaving: false,
           saveError: null,
         );
+        // The gym goes by another id than the one that was picked, so the
+        // list this screen reads its name from is out of date.
+        if (saved.locationId != null && state.location == null) {
+          unawaited(refreshOverview());
+        }
       } on Object catch (error) {
         if (!ref.mounted) return;
         state = state.copyWith(
@@ -567,7 +647,13 @@ class WorkoutController extends Notifier<WorkoutState> {
   }
 }
 
-WorkoutDraft _mergeExerciseIds(WorkoutDraft local, GymSession saved) {
+/// Takes over the ids [saved] came back with, leaving everything typed since
+/// [sent] alone.
+WorkoutDraft _adoptIds(
+  WorkoutDraft local,
+  WorkoutDraft sent,
+  GymSession saved,
+) {
   final exercises = <WorkoutExerciseDraft>[];
   for (var index = 0; index < local.exercises.length; index += 1) {
     final exercise = local.exercises[index];
@@ -591,8 +677,15 @@ WorkoutDraft _mergeExerciseIds(WorkoutDraft local, GymSession saved) {
     exercises.add(
       match == null
           ? exercise
-          : exercise.copyWith(exerciseId: match.exerciseId),
+          : exercise.copyWith(exerciseId: _knownId(match.exerciseId)),
     );
   }
-  return local.copyWith(exercises: exercises);
+  return local.copyWith(
+    exercises: exercises,
+    // Only while it is still the gym that was sent; one picked in the
+    // meantime is the newer answer.
+    locationId: local.locationId == sent.locationId
+        ? saved.locationId
+        : local.locationId,
+  );
 }

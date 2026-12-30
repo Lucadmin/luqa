@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:luqa/design_system/luqa_form_sheet.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/gym/application/gym_overview_controller.dart';
 import 'package:luqa/features/gym/domain/gym_models.dart';
+import 'package:luqa/features/gym/presentation/gym_formatters.dart';
 
 class ExerciseLibraryScreen extends ConsumerStatefulWidget {
   const ExerciseLibraryScreen({super.key});
@@ -50,9 +52,9 @@ class _ExerciseLibraryScreenState extends ConsumerState<ExerciseLibraryScreen> {
     GymExercise exercise,
     List<GymExercise> exercises,
   ) async {
-    final name = await showDialog<String>(
-      context: context,
-      builder: (context) => _RenameExerciseDialog(
+    final name = await showLuqaFormSheet<String>(
+      context,
+      builder: (context) => _RenameExerciseSheet(
         exercise: exercise,
         // Two exercises with the same name would be two histories the graph
         // cannot tell apart, which is the mess merging exists to clean up.
@@ -63,18 +65,8 @@ class _ExerciseLibraryScreenState extends ConsumerState<ExerciseLibraryScreen> {
         },
       ),
     );
-    if (name == null || !mounted) return;
-
-    final renamed = await ref
-        .read(gymOverviewControllerProvider.notifier)
-        .renameExercise(id: exercise.id, name: name);
-    if (!mounted) return;
-    _report(
-      renamed
-          ? 'Renamed “${exercise.name}” to “$name”.'
-          : ref.read(gymOverviewControllerProvider).error ??
-                'Could not rename the exercise.',
-    );
+    if (name == null) return;
+    _report('Renamed “${exercise.name}” to “$name”.');
   }
 
   Future<void> _deleteExercise(GymExercise exercise) async {
@@ -126,6 +118,7 @@ class _ExerciseLibraryScreenState extends ConsumerState<ExerciseLibraryScreen> {
   ) async {
     final target = await showModalBottomSheet<GymExercise>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (context) =>
@@ -191,9 +184,7 @@ class _ExerciseLibraryScreenState extends ConsumerState<ExerciseLibraryScreen> {
     final exercises = query.isEmpty
         ? library
         : library
-              .where(
-                (exercise) => exercise.name.toLowerCase().contains(query),
-              )
+              .where((exercise) => exercise.name.toLowerCase().contains(query))
               .toList(growable: false);
 
     return Scaffold(
@@ -288,7 +279,10 @@ class _ExerciseLibraryScreenState extends ConsumerState<ExerciseLibraryScreen> {
                                                 : [
                                                     if (location != null)
                                                       location.name,
-                                                    reference.raw,
+                                                    gymSetsSummary(
+                                                      reference.sets,
+                                                      raw: reference.raw,
+                                                    ),
                                                   ].join(' · '),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
@@ -354,7 +348,8 @@ class _ExerciseLibraryScreenState extends ConsumerState<ExerciseLibraryScreen> {
                                           const PopupMenuItem(
                                             value: 'delete',
                                             child: _MenuItem(
-                                              icon: Icons.delete_outline_rounded,
+                                              icon:
+                                                  Icons.delete_outline_rounded,
                                               label: 'Delete',
                                             ),
                                           ),
@@ -391,8 +386,10 @@ class _MenuItem extends StatelessWidget {
   }
 }
 
-class _RenameExerciseDialog extends StatefulWidget {
-  const _RenameExerciseDialog({required this.exercise, required this.taken});
+/// Renames an exercise. It saves from inside the sheet, so a failure is shown
+/// beside the name that was typed. Pops with the new name once it is saved.
+class _RenameExerciseSheet extends ConsumerStatefulWidget {
+  const _RenameExerciseSheet({required this.exercise, required this.taken});
 
   final GymExercise exercise;
 
@@ -400,13 +397,16 @@ class _RenameExerciseDialog extends StatefulWidget {
   final Map<String, String> taken;
 
   @override
-  State<_RenameExerciseDialog> createState() => _RenameExerciseDialogState();
+  ConsumerState<_RenameExerciseSheet> createState() =>
+      _RenameExerciseSheetState();
 }
 
-class _RenameExerciseDialogState extends State<_RenameExerciseDialog> {
+class _RenameExerciseSheetState extends ConsumerState<_RenameExerciseSheet> {
   late final TextEditingController _controller = TextEditingController(
     text: widget.exercise.name,
   );
+  bool _saving = false;
+  String? _error;
 
   @override
   void initState() {
@@ -426,57 +426,62 @@ class _RenameExerciseDialogState extends State<_RenameExerciseDialog> {
     if (mounted) setState(() {});
   }
 
+  bool get _canSave {
+    final name = _controller.text.trim();
+    return name.isNotEmpty && widget.taken[_nameKey(name)] == null;
+  }
+
+  Future<void> _save() async {
+    if (!_canSave || _saving) return;
+    final name = _controller.text.trim();
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    final renamed = await ref
+        .read(gymOverviewControllerProvider.notifier)
+        .renameExercise(id: widget.exercise.id, name: name);
+    if (!mounted) return;
+    if (renamed) {
+      Navigator.pop(context, name);
+      return;
+    }
+    setState(() {
+      _saving = false;
+      _error =
+          ref.read(gymOverviewControllerProvider).error ??
+          'Could not rename the exercise.';
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final name = _controller.text.trim();
-    final clash = widget.taken[_nameKey(name)];
-    final canSave = name.isNotEmpty && clash == null;
-
-    return AlertDialog(
-      title: const Text('Rename exercise'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          TextField(
-            key: const ValueKey('rename-exercise-field'),
-            controller: _controller,
-            autofocus: true,
-            maxLength: 80,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(labelText: 'Name'),
-            onSubmitted: (_) {
-              if (canSave) Navigator.pop(context, name);
-            },
-          ),
-          if (clash != null)
-            Text(
-              '“$clash” already uses that name. Merge the two instead to put '
-              'their history together.',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.error,
-              ),
-            )
-          else
-            Text(
-              'The new name shows on every workout this exercise appears in.',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-        ],
+    final clash = widget.taken[_nameKey(_controller.text.trim())];
+    return LuqaFormSheet(
+      title: 'Rename exercise',
+      actionLabel: 'Save',
+      onAction: _canSave ? _save : null,
+      isDirty: _controller.text != widget.exercise.name,
+      isBusy: _saving,
+      error: _error,
+      child: TextField(
+        key: const ValueKey('rename-exercise-field'),
+        controller: _controller,
+        autofocus: true,
+        maxLength: 80,
+        textCapitalization: TextCapitalization.sentences,
+        decoration: InputDecoration(
+          labelText: 'Name',
+          helperText: 'Renames it on every workout.',
+          helperMaxLines: 2,
+          errorText: clash == null
+              ? null
+              : '“$clash” already uses that name. Merge the two instead to '
+                    'put their history together.',
+          errorMaxLines: 4,
+        ),
+        onSubmitted: (_) => _save(),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          key: const ValueKey('confirm-exercise-rename'),
-          onPressed: canSave ? () => Navigator.pop(context, name) : null,
-          child: const Text('Save'),
-        ),
-      ],
     );
   }
 }
@@ -551,13 +556,6 @@ class _MergeTargetSheetState extends State<_MergeTargetSheet> {
                   'Merge “${widget.source.name}” into…',
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
-                const SizedBox(height: LuqaSpacing.xs),
-                Text(
-                  'Choose the exercise name you want to keep.',
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
                 const SizedBox(height: LuqaSpacing.lg),
                 TextField(
                   key: const ValueKey('merge-exercise-search'),
@@ -588,8 +586,8 @@ class _MergeTargetSheetState extends State<_MergeTargetSheet> {
                         key: ValueKey('merge-target-${target.id}'),
                         title: Text(target.name),
                         subtitle: Text(
-                          '${target.sessionCount} session'
-                          '${target.sessionCount == 1 ? '' : 's'}',
+                          '${target.sessionCount} '
+                          '${target.sessionCount == 1 ? 'workout' : 'workouts'}',
                         ),
                         trailing: const Icon(Icons.arrow_forward_rounded),
                         onTap: () => Navigator.pop(context, target),

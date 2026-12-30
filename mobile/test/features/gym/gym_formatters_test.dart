@@ -39,6 +39,17 @@ void main() {
       );
     });
 
+    testWidgets('the day the clocks go forward is still a day', (tester) async {
+      // 29 March 2026 is 23 hours long in Berlin.
+      expect(
+        await _label(
+          tester,
+          (c) => gymDayLabel(c, '2026-03-29', DateTime(2026, 3, 30, 9)),
+        ),
+        'Yesterday',
+      );
+    });
+
     testWidgets('this year needs no year, an older one does', (tester) async {
       expect(
         await _label(tester, (c) => gymDayLabel(c, '2026-03-14', now)),

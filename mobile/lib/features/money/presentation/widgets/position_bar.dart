@@ -45,6 +45,8 @@ class PositionBar extends StatelessWidget {
       child: SizedBox(
         height: _height,
         child: Row(
+          // A segment has nothing in it to give it a height of its own.
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (owedFlex > 0)
               Expanded(
@@ -53,7 +55,10 @@ class PositionBar extends StatelessWidget {
               ),
             if (owedFlex > 0 && oweFlex > 0) const SizedBox(width: 2),
             if (oweFlex > 0)
-              Expanded(flex: oweFlex, child: ColoredBox(color: palette.debit)),
+              Expanded(
+                flex: oweFlex,
+                child: ColoredBox(color: palette.debit),
+              ),
           ],
         ),
       ),
@@ -80,51 +85,50 @@ class PositionLegend extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: alignEnd
-          ? CrossAxisAlignment.end
-          : CrossAxisAlignment.start,
+    return Row(
+      mainAxisAlignment: alignEnd
+          ? MainAxisAlignment.end
+          : MainAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              // Nudged down so the mark sits on the first line of a label that
-              // has wrapped, rather than floating beside the middle of two.
-              padding: const EdgeInsets.only(top: 5),
-              child: Container(
-                width: 6,
-                height: 6,
-                decoration: BoxDecoration(
-                  color: color,
-                  borderRadius: BorderRadius.circular(LuqaRadii.indicator),
-                ),
-              ),
+        Padding(
+          // Nudged down so the mark sits on the first line of a label that
+          // has wrapped, rather than floating beside the middle of two.
+          padding: EdgeInsets.only(
+            top: MediaQuery.textScalerOf(context).scale(10) - 3,
+          ),
+          child: Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(LuqaRadii.indicator),
             ),
-            const SizedBox(width: LuqaSpacing.sm),
-            // Reflows at large text sizes rather than clipping the word that
-            // carries the meaning.
-            Flexible(
-              child: Text(
+          ),
+        ),
+        const SizedBox(width: LuqaSpacing.sm),
+        // One line where it fits, quiet beside the number it divides. Reflows
+        // at large text sizes rather than clipping the word that carries the
+        // meaning.
+        Flexible(
+          child: Wrap(
+            alignment: alignEnd ? WrapAlignment.end : WrapAlignment.start,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: LuqaSpacing.xs + LuqaSpacing.xxs,
+            children: [
+              Text(
                 label,
-                textAlign: alignEnd ? TextAlign.end : TextAlign.start,
-                style: theme.textTheme.labelMedium?.copyWith(
+                style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: LuqaSpacing.xs),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: alignEnd ? Alignment.centerRight : Alignment.centerLeft,
-          child: Text(
-            amount,
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
+              Text(
+                amount,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
           ),
         ),
       ],

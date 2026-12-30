@@ -101,6 +101,7 @@ class CategoryStanding {
     required this.colorValue,
     required this.minutes,
     required this.previousMinutes,
+    this.trackedBefore = false,
   });
 
   final String? categoryId;
@@ -109,12 +110,16 @@ class CategoryStanding {
   final double minutes;
   final double previousMinutes;
 
+  /// Whether the span before held it at all, including the part of it that a
+  /// span still under way is not yet compared against.
+  final bool trackedBefore;
+
   /// Positive means more time than the span before.
   double get delta => minutes - previousMinutes;
 
   /// True only when there is a previous span to compare against at all, so a
   /// first-ever week does not read as "everything is new".
-  bool get isNew => previousMinutes == 0;
+  bool get isNew => previousMinutes == 0 && !trackedBefore;
 }
 
 /// The single tracked block that stood out over a span.

@@ -80,13 +80,14 @@ List<GymExercisePoint> markPersonalRecords(List<GymExercisePoint> oldestFirst) {
   return marked;
 }
 
-/// "70-8 72.5-6" — the line the editor writes and history reads back.
+/// "70-8 72,5-6" — the line the editor writes and history reads back. The
+/// decimal comma is the server's, so a workout reads the same before and after
+/// it has synced.
 String formatSetLine(List<GymSet> sets) => sets
     .map((set) {
       final reps = set.reps == null ? '' : '${set.reps}${set.note ?? ''}';
       if (set.weight == null) return reps.isEmpty ? '—' : reps;
-      final weight = formatGymNumber(set.weight!);
+      final weight = formatGymNumber(set.weight!).replaceFirst('.', ',');
       return reps.isEmpty ? weight : '$weight-$reps';
     })
     .join(' ');
-

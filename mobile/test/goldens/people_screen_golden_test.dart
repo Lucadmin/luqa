@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../features/people/lens_finder.dart';
 import '../helpers/pump_luqa.dart';
 
 /// Light and dark are separately tuned schemes with equal product status, so
@@ -24,7 +25,7 @@ Future<void> _openPerson(
   await tester.scrollUntilVisible(
     row,
     120,
-    // The roster, not the lens bar or the search field, both of which scroll.
+    // The roster, not the search field, which scrolls too.
     scrollable: find
         .descendant(
           of: find.byKey(const ValueKey('people-roster')),
@@ -44,11 +45,47 @@ Future<void> _openConnections(
   required ThemeMode themeMode,
 }) async {
   await _openPeople(tester, themeMode: themeMode);
-  await tester.tap(find.byKey(const ValueKey('people-lens-circle')));
+  await tester.tap(lens('circle'));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openBirthdays(
+  WidgetTester tester, {
+  required ThemeMode themeMode,
+}) async {
+  await _openPeople(tester, themeMode: themeMode);
+  await tester.tap(lens('birthdays'));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openPlaces(
+  WidgetTester tester, {
+  required ThemeMode themeMode,
+}) async {
+  await _openPeople(tester, themeMode: themeMode);
+  await tester.tap(lens('places'));
   await tester.pumpAndSettle();
 }
 
 void main() {
+  for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+    testWidgets('People birthdays ${mode.name}', (tester) async {
+      await _openBirthdays(tester, themeMode: mode);
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('people_birthdays_${mode.name}.png'),
+      );
+    });
+
+    testWidgets('People places ${mode.name}', (tester) async {
+      await _openPlaces(tester, themeMode: mode);
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('people_places_${mode.name}.png'),
+      );
+    });
+  }
+
   testWidgets('People roster light', (tester) async {
     await _openPeople(tester, themeMode: ThemeMode.light);
     await expectLater(

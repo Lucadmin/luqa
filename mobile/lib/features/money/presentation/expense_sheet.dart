@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:luqa/design_system/luqa_form_sheet.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/money/application/money_controller.dart';
 import 'package:luqa/features/money/data/money_repository.dart';
 import 'package:luqa/features/money/domain/money_models.dart';
 import 'package:luqa/features/money/domain/money_split.dart';
 import 'package:luqa/features/money/presentation/money_formatters.dart';
+import 'package:luqa/features/money/presentation/widgets/money_date_picker.dart';
 import 'package:luqa/features/money/presentation/widgets/person_avatar.dart';
 import 'package:luqa/features/money/presentation/widgets/split_editor.dart';
 
@@ -26,22 +28,31 @@ Future<void> showExpenseSheet(
   List<String> presetPersonIds = const [],
   String? presetGroupId,
 }) {
-  return showModalBottomSheet<void>(
-    context: context,
-    useRootNavigator: true,
-    useSafeArea: true,
-    isScrollControlled: true,
-    builder: (context) => Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: _ExpenseSheet(
-        overview: overview,
-        expense: expense,
-        presetPersonIds: presetPersonIds,
-        presetGroupId: presetGroupId,
-      ),
+  ref.invalidate(moneyNowProvider);
+  return showLuqaFormSheet<void>(
+    context,
+    builder: (context) => _ExpenseSheet(
+      overview: overview,
+      expense: expense,
+      presetPersonIds: presetPersonIds,
+      presetGroupId: presetGroupId,
     ),
   );
 }
+
+/// Everything the composer holds, so that closing it can tell whether anything
+/// would be lost.
+typedef _Draft = ({
+  String amount,
+  String description,
+  String dateKey,
+  String? paidByPersonId,
+  String? groupId,
+  SplitMode mode,
+  bool includeMe,
+  List<SplitParticipant> participants,
+  bool customized,
+});
 
 class _ExpenseSheet extends ConsumerStatefulWidget {
   const _ExpenseSheet({
@@ -72,16 +83,45 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
   late bool _includeMe;
   late List<SplitParticipant> _participants;
 
+  /// Whether the user has shaped the split themselves. Until they do it follows
+  /// the people on the bill and their usual cuts; from then on it is theirs,
+  /// and adding somebody must not redo it.
+  late bool _customized;
+
+  /// The composer as it opened.
+  late final _Draft _untouched;
+
   bool _saving = false;
+
+  /// Why the phone could not record the last attempt.
+  String? _error;
 
   bool get _isEdit => widget.expense != null;
 
   int get _amountCents => parseAmountToCents(_amount.text) ?? 0;
 
+  _Draft get _current => (
+    amount: _amount.text,
+    description: _description.text,
+    dateKey: _dateKey,
+    paidByPersonId: _paidByPersonId,
+    groupId: _groupId,
+    mode: _mode,
+    includeMe: _includeMe,
+    participants: _participants,
+    customized: _customized,
+  );
+
+  /// The people as they are now rather than as they were when the sheet opened.
+  /// Somebody added from inside it is only in the newer one.
+  MoneyOverview get _overview =>
+      ref.read(moneyControllerProvider).overview ?? widget.overview;
+
   @override
   void initState() {
     super.initState();
     final expense = widget.expense;
+    _customized = expense != null;
     _amount = TextEditingController(
       text: expense == null
           ? ''
@@ -128,6 +168,7 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
         if (mounted) _amountFocus.requestFocus();
       });
     }
+    _untouched = _current;
   }
 
   @override
@@ -147,20 +188,38 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
     includeMe: _includeMe,
   );
 
-  void _togglePerson(Person person) {
+  void _remove(String personId) {
     setState(() {
-      final without = [
+      _participants = [
         for (final participant in _participants)
-          if (participant.personId != person.id) participant,
+          if (participant.personId != personId) participant,
       ];
-      if (without.length != _participants.length) {
-        _participants = without;
-        // The last person leaving takes the bill back to "all mine", which is
-        // an equal split of one.
-        if (_participants.isEmpty) {
-          _mode = SplitMode.equal;
-          _includeMe = true;
-        }
+      // Whoever is off the bill cannot have paid it either.
+      if (_paidByPersonId == personId) _paidByPersonId = null;
+      // The last person leaving takes the bill back to "all mine", which is
+      // an equal split of one.
+      if (_participants.isEmpty) {
+        _mode = SplitMode.equal;
+        _includeMe = true;
+        _customized = false;
+      } else if (!_customized) {
+        _splitAsUsual([
+          for (final participant in _participants)
+            ?_overview.personById(participant.personId),
+        ]);
+      }
+    });
+  }
+
+  void _include(Person person) {
+    if (_participants.any((p) => p.personId == person.id)) return;
+    setState(() {
+      if (!_customized) {
+        _splitAsUsual([
+          for (final participant in _participants)
+            ?_overview.personById(participant.personId),
+          person,
+        ]);
         return;
       }
       _participants = [
@@ -176,10 +235,63 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
     });
   }
 
+  /// The split these people usually get, keeping who is being treated.
+  void _splitAsUsual(List<Person> people) {
+    final treated = {
+      for (final participant in _participants)
+        if (participant.gifted) participant.personId,
+    };
+    final usual = defaultSplitFor(people);
+    _mode = usual.mode;
+    _includeMe = usual.includeMe;
+    _participants = [
+      for (final participant in usual.participants)
+        participant.copyWith(gifted: treated.contains(participant.personId)),
+    ];
+  }
+
+  /// Follows somebody on this bill to the id the server gave them.
+  ///
+  /// Adding a person sends them straight away, and one the server already knew
+  /// by that name comes back as that person. The id this sheet is holding then
+  /// belongs to nobody: they would turn into "Someone" while being looked at.
+  void _followRenames(MoneyOverview? before, MoneyOverview? now) {
+    if (now == null) return;
+    final renamed = <String, String>{};
+    for (final id in {
+      for (final participant in _participants) participant.personId,
+      ?_paidByPersonId,
+    }) {
+      if (now.personById(id) != null) continue;
+      final name = (before ?? widget.overview).personById(id)?.name;
+      for (final balance in now.people) {
+        if (balance.person.name == name) renamed[id] = balance.id;
+      }
+    }
+    if (renamed.isEmpty) return;
+    final seen = <String>{};
+    setState(() {
+      _participants = [
+        for (final participant in _participants)
+          if (seen.add(renamed[participant.personId] ?? participant.personId))
+            SplitParticipant(
+              personId: renamed[participant.personId] ?? participant.personId,
+              percentBp: participant.percentBp,
+              amountCents: participant.amountCents,
+              gifted: participant.gifted,
+            ),
+      ];
+      _paidByPersonId = renamed[_paidByPersonId] ?? _paidByPersonId;
+    });
+  }
+
   Future<void> _save() async {
     final amountCents = _amountCents;
-    if (amountCents <= 0 || _saving) return;
-    setState(() => _saving = true);
+    if (amountCents <= 0 || amountCents > maxAmountCents || _saving) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
 
     final ok = await ref
         .read(moneyControllerProvider.notifier)
@@ -193,22 +305,48 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
             groupId: _groupId,
             splitMode: _mode,
             includeMe: _includeMe,
-            participants: _participants,
-            notes: '',
+            // Only what this split is made of. The other modes' figures are
+            // kept in the editor for switching back, and one of them can be
+            // something the server would refuse the bill over.
+            participants: [
+              for (final participant in _participants)
+                SplitParticipant(
+                  personId: participant.personId,
+                  percentBp: _mode == SplitMode.percent
+                      ? participant.percentBp
+                      : null,
+                  amountCents: _mode == SplitMode.amount
+                      ? participant.amountCents
+                      : null,
+                  gifted: participant.gifted,
+                ),
+            ],
+            // There is no field for it here, but the browser has one, and a
+            // bill is saved whole.
+            notes: widget.expense?.notes ?? '',
           ),
         );
 
+    _close(ok);
+  }
+
+  /// The sheet cannot be left while a write is on its way, so it is still here
+  /// to close — or to say why it did not work, with everything still typed.
+  void _close(bool done) {
     if (!mounted) return;
-    if (ok) {
+    if (done) {
       Navigator.of(context).pop();
     } else {
-      setState(() => _saving = false);
+      setState(() {
+        _saving = false;
+        _error = ref.read(moneyControllerProvider).error;
+      });
     }
   }
 
   Future<void> _delete() async {
     final expense = widget.expense;
-    if (expense == null) return;
+    if (expense == null || _saving) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -232,21 +370,21 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    await ref.read(moneyControllerProvider.notifier).deleteExpense(expense.id);
-    if (mounted) Navigator.of(context).pop();
+    setState(() => _saving = true);
+    _close(
+      await ref
+          .read(moneyControllerProvider.notifier)
+          .deleteExpense(expense.id),
+    );
   }
 
   Future<void> _pickDate() async {
-    final now = ref.read(moneyNowProvider);
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: moneyDateFromKey(_dateKey),
-      firstDate: DateTime(now.year - 5),
-      lastDate: DateTime(now.year + 1),
+    final picked = await pickMoneyDate(
+      context,
+      dateKey: _dateKey,
+      now: ref.read(moneyNowProvider),
     );
-    if (picked != null && mounted) {
-      setState(() => _dateKey = moneyDateKey(picked));
-    }
+    if (picked != null && mounted) setState(() => _dateKey = picked);
   }
 
   Future<void> _pickPayer() async {
@@ -254,11 +392,15 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
       context: context,
       useRootNavigator: true,
       builder: (context) => _PayerPicker(
-        overview: widget.overview,
-        // Only people actually on the bill can have fronted it.
+        overview: _overview,
+        // Only people actually on the bill can have fronted it — and whoever
+        // is down for it already, on a bill the browser saved without them.
         candidates: [
-          for (final participant in _participants)
-            ?widget.overview.personById(participant.personId),
+          for (final id in {
+            for (final participant in _participants) participant.personId,
+            ?_paidByPersonId,
+          })
+            ?_overview.personById(id),
         ],
         selectedId: _paidByPersonId,
       ),
@@ -271,7 +413,13 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final overview = widget.overview;
+    final overview =
+        ref.watch(moneyControllerProvider.select((state) => state.overview)) ??
+        widget.overview;
+    ref.listen<MoneyOverview?>(
+      moneyControllerProvider.select((state) => state.overview),
+      _followRenames,
+    );
     final split = _split;
     final now = ref.watch(moneyNowProvider);
 
@@ -282,135 +430,133 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
           balance.person,
     ];
 
-    return SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.92,
-        ),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(
-            LuqaSpacing.lg,
-            0,
-            LuqaSpacing.lg,
-            LuqaSpacing.lg,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _isEdit ? 'Expense' : 'New expense',
-                      style: theme.textTheme.titleLarge,
-                    ),
-                  ),
-                  if (_isEdit)
-                    IconButton(
-                      tooltip: 'Delete expense',
-                      onPressed: _delete,
-                      icon: const Icon(Icons.delete_outline_rounded),
-                    ),
-                ],
-              ),
-              const SizedBox(height: LuqaSpacing.lg),
-              _AmountField(
-                controller: _amount,
-                focusNode: _amountFocus,
-                currency: overview.currency,
-                onChanged: () => setState(() {}),
-              ),
-              const SizedBox(height: LuqaSpacing.lg),
-              TextField(
-                controller: _description,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(
-                  labelText: 'What was it?',
-                  hintText: 'Dinner, taxi, groceries…',
-                ),
-              ),
-              const SizedBox(height: LuqaSpacing.md),
-              Row(
-                children: [
-                  Expanded(
-                    child: _MetaButton(
-                      label: 'Date',
-                      value: moneyDayLabel(context, _dateKey, now),
-                      icon: Icons.calendar_today_rounded,
-                      onTap: _pickDate,
-                    ),
-                  ),
-                  const SizedBox(width: LuqaSpacing.sm),
-                  Expanded(
-                    child: _MetaButton(
-                      label: 'Paid by',
-                      value: _paidByPersonId == null
-                          ? 'You'
-                          : overview.nameOf(_paidByPersonId),
-                      icon: Icons.account_balance_wallet_outlined,
-                      onTap: _participants.isEmpty ? null : _pickPayer,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: LuqaSpacing.xl),
-              Text(
-                'Split with',
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
+    final amountCents = _amountCents;
+    final payable = amountCents > 0 && amountCents <= maxAmountCents;
+    final total = formatMoney(amountCents, overview.currency);
+
+    return LuqaFormSheet(
+      title: _isEdit ? 'Expense' : 'New expense',
+      secondary: _isEdit
+          ? IconButton(
+              tooltip: 'Delete expense',
+              onPressed: _saving ? null : _delete,
+              icon: const Icon(Icons.delete_outline_rounded),
+            )
+          : null,
+      // The result in words, so the thumb knows what it is about to do.
+      actionLabel: _isEdit
+          ? (payable ? 'Save $total' : 'Save changes')
+          : (payable ? 'Add $total' : 'Add expense'),
+      onAction: payable && !split.overAssigned ? _save : null,
+      isDirty: _current != _untouched,
+      isBusy: _saving,
+      // The reason the button is off sits right above it.
+      error: !split.overAssigned
+          ? _error
+          : _mode == SplitMode.percent
+          ? 'The shares add up to more than 100%.'
+          : 'The shares add up to more than the total.',
+      // Nothing changes under a write that is on its way.
+      child: AbsorbPointer(
+        absorbing: _saving,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _AmountField(
+              controller: _amount,
+              focusNode: _amountFocus,
+              currency: overview.currency,
+              onChanged: () => setState(() {}),
+            ),
+            if (amountCents > maxAmountCents) ...[
               const SizedBox(height: LuqaSpacing.sm),
-              _PeoplePicker(
-                people: selectable,
-                selectedIds: {
-                  for (final participant in _participants) participant.personId,
-                },
-                onToggle: _togglePerson,
-                onAdd: _addPerson,
-              ),
-              if (_participants.isNotEmpty) ...[
-                const SizedBox(height: LuqaSpacing.xl),
-                SplitEditor(
-                  overview: overview,
-                  mode: _mode,
-                  includeMe: _includeMe,
-                  participants: _participants,
-                  split: split,
-                  amountCents: _amountCents,
-                  // A treat is the user covering somebody's slice; when
-                  // somebody else paid there is nothing of theirs to cover.
-                  allowGifts: _paidByPersonId == null,
-                  onModeChanged: (mode) => setState(() {
-                    _mode = mode;
-                    _participants = _seedFor(mode, split);
-                  }),
-                  onIncludeMeChanged: (value) =>
-                      setState(() => _includeMe = value),
-                  onParticipantChanged: (updated) => setState(() {
-                    _participants = [
-                      for (final participant in _participants)
-                        participant.personId == updated.personId
-                            ? updated
-                            : participant,
-                    ];
-                  }),
-                ),
-              ],
-              const SizedBox(height: LuqaSpacing.xl),
-              SizedBox(
-                height: 52,
-                child: FilledButton(
-                  key: const ValueKey('expense-save'),
-                  onPressed: _amountCents > 0 && !split.overAssigned && !_saving
-                      ? _save
-                      : null,
-                  child: Text(_isEdit ? 'Save changes' : 'Add expense'),
+              Text(
+                'That is more than '
+                '${formatMoney(maxAmountCents, overview.currency, compact: true)}, '
+                'the most a bill can be.',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.error,
                 ),
               ),
             ],
-          ),
+            const SizedBox(height: LuqaSpacing.md),
+            TextField(
+              controller: _description,
+              textCapitalization: TextCapitalization.sentences,
+              inputFormatters: [LengthLimitingTextInputFormatter(200)],
+              decoration: const InputDecoration(
+                labelText: 'What was it?',
+                hintText: 'Dinner, taxi, groceries…',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: LuqaSpacing.xs),
+            Wrap(
+              spacing: LuqaSpacing.lg,
+              children: [
+                _QuietChoice(
+                  key: const ValueKey('expense-date'),
+                  semanticsLabel: 'Date',
+                  value: moneyDayLabel(context, _dateKey, now),
+                  icon: Icons.calendar_today_rounded,
+                  onTap: _pickDate,
+                ),
+                _QuietChoice(
+                  key: const ValueKey('expense-payer'),
+                  value:
+                      'Paid by ${_paidByPersonId == null ? 'you' : overview.nameOf(_paidByPersonId)}',
+                  icon: Icons.account_balance_wallet_outlined,
+                  onTap: _participants.isEmpty && _paidByPersonId == null
+                      ? null
+                      : _pickPayer,
+                ),
+              ],
+            ),
+            const SizedBox(height: LuqaSpacing.md),
+            SplitEditor(
+              overview: overview,
+              mode: _mode,
+              includeMe: _includeMe,
+              participants: _participants,
+              split: split,
+              amountCents: amountCents,
+              // A treat is the user covering somebody's slice; when somebody
+              // else paid there is nothing of theirs to cover.
+              allowGifts: _paidByPersonId == null,
+              others: [
+                for (final person in selectable)
+                  if (!_participants.any((p) => p.personId == person.id))
+                    person,
+              ],
+              onAdd: _include,
+              onRemove: _remove,
+              onAddNew: _addPerson,
+              onModeChanged: (mode) => setState(() {
+                _customized = true;
+                _participants = _seedFor(mode, split);
+                _mode = mode;
+              }),
+              onIncludeMeChanged: (value) => setState(() {
+                _customized = true;
+                _includeMe = value;
+              }),
+              onParticipantChanged: (updated) => setState(() {
+                // Treating somebody says nothing about how it is divided.
+                _customized |= !_participants.any(
+                  (p) =>
+                      p.personId == updated.personId &&
+                      p.percentBp == updated.percentBp &&
+                      p.amountCents == updated.amountCents,
+                );
+                _participants = [
+                  for (final participant in _participants)
+                    participant.personId == updated.personId
+                        ? updated
+                        : participant,
+                ];
+              }),
+            ),
+          ],
         ),
       ),
     );
@@ -419,19 +565,31 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
   /// Switching modes carries the numbers across rather than resetting them:
   /// an even split becomes the percentages or amounts it already was, so the
   /// user edits from where they are instead of starting again.
+  ///
+  /// Percentages are shared out like cents, not rounded one by one: six people
+  /// on 16.67% each are 100.02%, and the even split just switched away from
+  /// would come back as a mistake of the user's. An even split,
+  /// and any split before there is an amount, is worked out on the whole: a
+  /// share of nothing is no percentage, and a share of a few cents a crude one.
   List<SplitParticipant> _seedFor(SplitMode mode, SplitResult previous) {
+    final basis = _mode != SplitMode.equal && _amountCents > 0
+        ? previous
+        : computeSplit(
+            amountCents: fullBp,
+            mode: _mode,
+            participants: _participants,
+            includeMe: _includeMe,
+          );
+    final percents = previous.overAssigned
+        ? [for (final share in previous.shares) share.percentBp ?? 0]
+        : allocate(fullBp, [
+            basis.myShareCents,
+            for (final share in basis.shares) share.amountCents,
+          ]).skip(1).toList();
     return [
-      for (final participant in _participants)
+      for (final (index, participant) in _participants.indexed)
         switch (mode) {
-          SplitMode.percent => participant.copyWith(
-            percentBp:
-                previous.shares
-                    .where((s) => s.personId == participant.personId)
-                    .firstOrNull
-                    ?.percentBp ??
-                participant.percentBp ??
-                0,
-          ),
+          SplitMode.percent => participant.copyWith(percentBp: percents[index]),
           SplitMode.amount => participant.copyWith(
             amountCents: previous.amountFor(participant.personId),
           ),
@@ -458,14 +616,7 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
         );
     if (person == null || !mounted) return;
     // Someone added mid-bill is on that bill; that is why they were added.
-    setState(() {
-      if (!_participants.any((p) => p.personId == person.id)) {
-        _participants = [
-          ..._participants,
-          SplitParticipant(personId: person.id),
-        ];
-      }
-    });
+    _include(person);
   }
 
   /// Walks the identity spectrum so consecutive people are told apart at a
@@ -479,7 +630,7 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
       0xFFC2410C,
       0xFFBE185D,
     ];
-    return spectrum[widget.overview.people.length % spectrum.length];
+    return spectrum[_overview.people.length % spectrum.length];
   }
 }
 
@@ -548,223 +699,53 @@ class _AmountField extends StatelessWidget {
   }
 }
 
-/// A labelled value that opens a picker. Persistent label, because "Today"
-/// alone does not say whether it is a date or a due date.
-class _MetaButton extends StatelessWidget {
-  const _MetaButton({
-    required this.label,
+/// A value that opens a picker, one tap away but quieter than the amount and
+/// the people: most bills are today's and paid by the user.
+class _QuietChoice extends StatelessWidget {
+  const _QuietChoice({
     required this.value,
     required this.icon,
     required this.onTap,
+    this.semanticsLabel,
+    super.key,
   });
 
-  final String label;
   final String value;
+
+  /// What the value is, where the words alone do not say: "Today" read out on
+  /// its own does not say it is the bill's date.
+  final String? semanticsLabel;
   final IconData icon;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final palette = LuqaPalette.of(context);
-    final enabled = onTap != null;
-    return Material(
-      color: palette.raised,
-      borderRadius: BorderRadius.circular(LuqaRadii.compact),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(LuqaRadii.compact),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 56),
-          padding: const EdgeInsets.symmetric(
-            horizontal: LuqaSpacing.md,
-            vertical: LuqaSpacing.sm,
-          ),
-          child: Row(
-            children: [
-              Icon(
-                icon,
-                size: 18,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: LuqaSpacing.sm),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      label,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    Text(
-                      value,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        // Disabled state keeps readable text rather than
-                        // fading the whole control out.
-                        color: enabled
-                            ? theme.colorScheme.onSurface
-                            : theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return TextButton(
+      onPressed: onTap,
+      style: TextButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: LuqaSpacing.xs),
+        foregroundColor: muted,
+        // Disabled state keeps readable text; it only loses its chevron.
+        disabledForegroundColor: muted,
       ),
-    );
-  }
-}
-
-class _PeoplePicker extends StatelessWidget {
-  const _PeoplePicker({
-    required this.people,
-    required this.selectedIds,
-    required this.onToggle,
-    required this.onAdd,
-  });
-
-  final List<Person> people;
-  final Set<String> selectedIds;
-  final void Function(Person person) onToggle;
-  final VoidCallback onAdd;
-
-  @override
-  Widget build(BuildContext context) {
-    return Wrap(
-      spacing: LuqaSpacing.sm,
-      runSpacing: LuqaSpacing.sm,
-      children: [
-        for (final person in people)
-          _PersonToggle(
-            key: ValueKey('split-person-${person.id}'),
-            person: person,
-            selected: selectedIds.contains(person.id),
-            onTap: () => onToggle(person),
-          ),
-        _AddPersonChip(onTap: onAdd),
-      ],
-    );
-  }
-}
-
-class _PersonToggle extends StatelessWidget {
-  const _PersonToggle({
-    required this.person,
-    required this.selected,
-    required this.onTap,
-    super.key,
-  });
-
-  final Person person;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final palette = LuqaPalette.of(context);
-    return Semantics(
-      selected: selected,
-      button: true,
-      child: Material(
-        color: selected ? palette.raised : Colors.transparent,
-        borderRadius: BorderRadius.circular(LuqaRadii.compact),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(LuqaRadii.compact),
-          child: AnimatedContainer(
-            duration: LuqaMotion.state,
-            curve: LuqaMotion.curve,
-            constraints: const BoxConstraints(minHeight: 48),
-            padding: const EdgeInsets.symmetric(
-              horizontal: LuqaSpacing.md,
-              vertical: LuqaSpacing.sm,
-            ),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(LuqaRadii.compact),
-              border: Border.all(
-                // Selection is a tone change plus a check, never colour alone.
-                color: selected ? theme.colorScheme.onSurface : palette.border,
-                width: selected ? 1.5 : 1,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                PersonAvatar(
-                  name: person.name,
-                  colorValue: person.colorValue,
-                  emoji: person.emoji,
-                  size: 24,
-                ),
-                const SizedBox(width: LuqaSpacing.sm),
-                Text(person.name, style: theme.textTheme.labelLarge),
-                if (selected) ...[
-                  const SizedBox(width: LuqaSpacing.sm),
-                  Icon(
-                    Icons.check_rounded,
-                    size: 16,
-                    color: theme.colorScheme.onSurface,
-                  ),
-                ],
-              ],
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 18),
+          const SizedBox(width: LuqaSpacing.sm),
+          Flexible(
+            child: Text(
+              value,
+              semanticsLabel: semanticsLabel == null
+                  ? null
+                  : '$semanticsLabel $value',
+              overflow: TextOverflow.ellipsis,
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _AddPersonChip extends StatelessWidget {
-  const _AddPersonChip({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(LuqaRadii.compact),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(LuqaRadii.compact),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 48),
-          padding: const EdgeInsets.symmetric(
-            horizontal: LuqaSpacing.md,
-            vertical: LuqaSpacing.sm,
-          ),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(LuqaRadii.compact),
-            border: Border.all(color: LuqaPalette.of(context).border),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.add_rounded,
-                size: 18,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: LuqaSpacing.sm),
-              Text(
-                'Someone new',
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
+          if (onTap != null) const Icon(Icons.expand_more_rounded, size: 18),
+        ],
       ),
     );
   }
@@ -800,6 +781,7 @@ class _AddPersonDialogState extends State<_AddPersonDialog> {
         controller: _name,
         autofocus: true,
         textCapitalization: TextCapitalization.words,
+        inputFormatters: [LengthLimitingTextInputFormatter(60)],
         decoration: const InputDecoration(labelText: 'Name'),
         onSubmitted: (_) => _submit(),
         onChanged: (_) => setState(() {}),

@@ -18,6 +18,20 @@ import 'package:luqa/features/today/domain/time_entry.dart';
 final habitsControllerProvider =
     NotifierProvider<HabitsController, HabitsState>(HabitsController.new);
 
+/// How far back the look-back view reads, which the loaded window has to reach.
+const habitLookBackWeeks = 12;
+
+/// The time, as often as it is asked.
+///
+/// [currentTimeProvider] answers once per screen, which would leave an app open
+/// overnight filing this morning's check-ins under yesterday. So it is taken as
+/// the starting point, where a test can pin it, and the time since is added.
+final habitsClockProvider = Provider<DateTime Function()>((ref) {
+  final start = ref.read(currentTimeProvider);
+  final since = DateTime.now();
+  return () => start.add(DateTime.now().difference(since));
+});
+
 /// What the habit screens are looking at.
 class HabitsState {
   const HabitsState({
@@ -87,6 +101,57 @@ class HabitsState {
       if (entry.habit.id == habitId) return entry;
     }
     return null;
+  }
+
+  /// Timers started before today and never stopped, while today is on screen.
+  ///
+  /// A timer belongs to the day it was begun, so today's own list does not
+  /// hold it — and one that cannot be seen goes on counting until somebody
+  /// thinks to page back. Each comes with the day it has to be stopped on.
+  List<({String dateKey, HabitDay day})> get carriedTimers {
+    if (selectedDate != todayDate) return const [];
+    final carried = <({String dateKey, HabitDay day})>[];
+    for (final habit in habits) {
+      // A weekly or monthly goal already shows its own running timer.
+      if (dayFor(habit.id)?.isRunning ?? false) continue;
+      final String? key;
+      final DateTime? since;
+      if (habit.isCategoryLinked) {
+        key = facts.runningDays[habit.categoryId];
+        since = facts.runningCategories[habit.categoryId];
+      } else {
+        final log = facts.logs.values
+            .where((l) => l.habitId == habit.id && l.runningSince != null)
+            .firstOrNull;
+        key = log?.date;
+        since = log?.runningSince;
+      }
+      if (key == null || since == null || key.compareTo(todayDate) >= 0) {
+        continue;
+      }
+      final resolved = resolveHabitDay(
+        habits: [habit],
+        dateKey: key,
+        facts: facts,
+        weekStartsOn: weekStartsOn,
+      ).firstOrNull;
+      carried.add((
+        dateKey: key,
+        // Its schedule may have changed since, which must not hide the timer.
+        day:
+            resolved ??
+            HabitDay(
+              habit: habit,
+              count: 0,
+              seconds: facts.logFor(habit.id, key)?.seconds ?? 0,
+              runningSince: since,
+              done: false,
+              periodDone: null,
+              periodTarget: null,
+            ),
+      ));
+    }
+    return carried;
   }
 
   /// How many of the strip day's habits are done, for its summary ring.
@@ -164,6 +229,19 @@ class HabitsController extends Notifier<HabitsState> {
 
   int _generation = 0;
 
+  late DateTime Function() _clock;
+  static const _dayCheckInterval = Duration(seconds: 30);
+
+  /// The loaded logs may be behind the store: a sync has landed, or a re-read
+  /// was asked for and overtaken before it finished.
+  bool _logsStale = false;
+
+  /// Check-ins made here, by habit and day, with the tick at which each
+  /// reached the store — null while it is still being written. A read that
+  /// started before then may not have seen it.
+  final _amended = <String, ({HabitLog log, int? savedAt})>{};
+  int _tick = 0;
+
   @override
   HabitsState build() {
     _repository = ref.watch(habitsRepositoryProvider);
@@ -185,9 +263,21 @@ class HabitsController extends Notifier<HabitsState> {
 
     ref.onDispose(() => _windowDebounce?.cancel());
 
+    // Looked at rather than scheduled for the hour: a timer set for three in
+    // the morning stands still while the phone sleeps.
+    _clock = ref.watch(habitsClockProvider);
+    final dayCheck = Timer.periodic(_dayCheckInterval, (_) => _checkDay());
+    ref.onDispose(dayCheck.cancel);
+
+    // Rebuilt for another account: nothing held is theirs.
+    _loadedFrom = null;
+    _loadedTo = null;
+    _cachedLogs = const [];
+    _amended.clear();
+
     // Three in the morning is the server's default day start, and the right
     // guess until a sync reports what this account actually uses.
-    _today = logicalDateKey(ref.watch(currentTimeProvider), 3);
+    _today = logicalDateKey(_clock(), 3);
     _stripDate = _today;
     unawaited(_initialise(_today));
 
@@ -215,8 +305,8 @@ class HabitsController extends Notifier<HabitsState> {
   /// The window the loaded habits need before a day can be resolved.
   ///
   /// Wider than the day itself, because almost nothing about a habit is about
-  /// one day: a monthly duration goal counts across its month, the insights
-  /// grid across the last four weeks, and the week strip across its week. One
+  /// one day: a monthly duration goal counts across its month, the look-back
+  /// grid across [habitLookBackWeeks], and the week strip across its week. One
   /// range covering the worst of those is cheaper than four queries that each
   /// cover their own.
   ///
@@ -235,6 +325,7 @@ class HabitsController extends Notifier<HabitsState> {
     List<String> anchors,
     String today,
     List<Habit> habits,
+    int weekStartsOn,
   ) {
     final dates = [for (final key in anchors) parseDateKey(key)];
     final yearly = habits.any(
@@ -242,9 +333,14 @@ class HabitsController extends Notifier<HabitsState> {
     );
 
     final starts = [
-      // Far enough back for the insights grid, which counts four weeks from
-      // today rather than from whatever day is on screen.
-      addDaysToKey(today, -35),
+      // Far enough back for the look-back grid, which counts its weeks from
+      // today rather than from whatever day is on screen, and for all of a
+      // week or month that was already under way there.
+      habitHistoryFrom(
+        habits,
+        addDaysToKey(today, -7 * habitLookBackWeeks),
+        weekStartsOn: weekStartsOn,
+      ),
       for (final date in dates) dateKeyOf(DateTime(date.year, date.month, 1)),
       if (yearly)
         for (final date in dates) dateKeyOf(DateTime(date.year, 1, 1)),
@@ -266,11 +362,14 @@ class HabitsController extends Notifier<HabitsState> {
     // play, which is the most any of them can look back.
     final lookback = habits.fold(
       0,
-      (widest, habit) =>
-          habit.rollingLookbackDays > widest ? habit.rollingLookbackDays : widest,
+      (widest, habit) => habit.rollingLookbackDays > widest
+          ? habit.rollingLookbackDays
+          : widest,
     );
     return (
-      from: lookback == 0 ? starts.first : addDaysToKey(starts.first, -lookback),
+      from: lookback == 0
+          ? starts.first
+          : addDaysToKey(starts.first, -lookback),
       to: ends.last,
     );
   }
@@ -283,6 +382,7 @@ class HabitsController extends Notifier<HabitsState> {
 
   Future<void> _load(String dateKey, {bool force = false}) async {
     final generation = ++_generation;
+    if (force) _logsStale = true;
 
     try {
       // The habits decide how far back the window has to reach, so they are
@@ -290,8 +390,14 @@ class HabitsController extends Notifier<HabitsState> {
       final habits = await _repository.loadHabits();
       if (!ref.mounted || generation != _generation) return;
 
-      final window = _windowFor([dateKey, _today, _stripDate], _today, habits);
-      if (force || !_covers(window.from, window.to)) {
+      final window = _windowFor(
+        [dateKey, _today, _stripDate],
+        _today,
+        habits,
+        _localFirst?.weekStartsOn ?? 1,
+      );
+      if (_logsStale || !_covers(window.from, window.to)) {
+        final startedAt = _tick;
         final logs = await _repository.loadLogs(
           from: window.from,
           to: window.to,
@@ -302,6 +408,13 @@ class HabitsController extends Notifier<HabitsState> {
         _loadedFrom = window.from;
         _loadedTo = window.to;
         _cachedLogs = logs;
+        _logsStale = false;
+        // Laid back over what was read, or a tap made meanwhile would vanish
+        // and the next one would count from the older number.
+        for (final amended in _amended.values) {
+          final savedAt = amended.savedAt;
+          if (savedAt == null || savedAt > startedAt) _fold(amended.log);
+        }
       }
 
       _publish(habits: habits, dateKey: dateKey);
@@ -380,8 +493,19 @@ class HabitsController extends Notifier<HabitsState> {
     _publish(habits: state.habits, dateKey: state.selectedDate);
   }
 
+  void _checkDay() {
+    if (state.isLoading) return;
+    final today = logicalDateKey(_clock(), state.dayStartHour);
+    if (today == state.todayDate) return;
+    _today = today;
+    unawaited(_load(state.selectedDate));
+  }
+
   void _publish({required List<Habit> habits, required String dateKey}) {
-    final live = [for (final habit in habits) if (!habit.archived) habit];
+    final live = [
+      for (final habit in habits)
+        if (!habit.archived) habit,
+    ];
     final settings = _localFirst;
     final dayStartHour = settings?.dayStartHour ?? state.dayStartHour;
     final weekStartsOn = settings?.weekStartsOn ?? state.weekStartsOn;
@@ -401,10 +525,13 @@ class HabitsController extends Notifier<HabitsState> {
 
     // Recomputed rather than fixed at build: the account's own day start
     // arrives with the first sync, and three in the morning is only the guess
-    // made before it. Read through the shared clock, so a test that pins the
-    // date gets the day it pinned.
-    _today = logicalDateKey(ref.read(currentTimeProvider), dayStartHour);
+    // made before it.
+    _today = logicalDateKey(_clock(), dayStartHour);
     final todayDate = _today;
+    // A screen that was showing today goes on showing today.
+    if (dateKey == state.selectedDate && dateKey == state.todayDate) {
+      dateKey = todayDate;
+    }
     final day = resolve(dateKey);
 
     state = state.copyWith(
@@ -457,6 +584,7 @@ class HabitsController extends Notifier<HabitsState> {
         [state.selectedDate, _today, _stripDate],
         _today,
         state.habits,
+        state.weekStartsOn,
       );
       if (_covers(window.from, window.to)) return;
       unawaited(_load(state.selectedDate));
@@ -469,6 +597,7 @@ class HabitsController extends Notifier<HabitsState> {
 
   /// Catches up with the server, then re-reads this device's rows.
   Future<void> refresh() async {
+    if (!ref.mounted) return;
     state = state.copyWith(isRefreshing: true, isOffline: false);
     // One gesture, one meaning. Sending first means the reload that follows
     // cannot overwrite a local change with an older server copy of it.
@@ -511,23 +640,27 @@ class HabitsController extends Notifier<HabitsState> {
     }
   }
 
-  Future<void> saveHabit(Habit habit) async {
+  /// False when the device could not record it, with [HabitsState.error]
+  /// saying why, so the editor can keep what was typed.
+  Future<bool> saveHabit(Habit habit) async {
     try {
       await _repository.saveHabit(habit);
-      if (!ref.mounted) return;
-      await _reload();
+      if (ref.mounted) await _reload();
+      return true;
     } on Object catch (error) {
       if (ref.mounted) _fail(error, 'saving the habit');
+      return false;
     }
   }
 
-  Future<void> archiveHabit(String id) async {
+  Future<bool> archiveHabit(String id) async {
     try {
       await _repository.archiveHabit(id);
-      if (!ref.mounted) return;
-      await _reload();
+      if (ref.mounted) await _reload();
+      return true;
     } on Object catch (error) {
       if (ref.mounted) _fail(error, 'archiving the habit');
+      return false;
     }
   }
 
@@ -559,9 +692,9 @@ class HabitsController extends Notifier<HabitsState> {
   Future<void> increment(String habitId, {required String dateKey}) =>
       _amend(habitId, dateKey, (habit, log) {
         final target = habit.targetCount < 1 ? 1 : habit.targetCount;
-        return log.copyWith(
-          count: log.count + 1 > target ? target : log.count + 1,
-        );
+        // Already past it, when the target was lowered since: adding must
+        // not bring the number down.
+        return log.count >= target ? log : log.copyWith(count: log.count + 1);
       });
 
   Future<void> decrement(String habitId, {required String dateKey}) => _amend(
@@ -621,6 +754,22 @@ class HabitsController extends Notifier<HabitsState> {
   ) async {
     final habit = _habitById(habitId);
     if (habit == null) return;
+
+    // A day the strip was scrolled to can be tapped before its logs are in.
+    // Counting from nothing would overwrite what was already there.
+    if (!_covers(dateKey, dateKey)) {
+      final stored = await _repository.loadLogs(from: dateKey, to: dateKey);
+      if (!ref.mounted) return;
+      for (final log in stored) {
+        if (!_cachedLogs.any(
+          (held) => held.habitId == log.habitId && held.date == log.date,
+        )) {
+          _cachedLogs = [..._cachedLogs, log];
+        }
+      }
+      _publish(habits: state.habits, dateKey: state.selectedDate);
+    }
+
     final existing =
         state.facts.logFor(habitId, dateKey) ??
         HabitLog.empty(habitId, dateKey);
@@ -640,10 +789,15 @@ class HabitsController extends Notifier<HabitsState> {
     );
 
     // Shown before it is written, so a tap is answered in the same frame.
+    final key = '$habitId|$dateKey';
+    _amended[key] = (log: next, savedAt: null);
     _applyLocally(next);
 
     try {
       await _repository.writeLog(next);
+      if (identical(_amended[key]?.log, next)) {
+        _amended[key] = (log: next, savedAt: ++_tick);
+      }
     } on Object catch (error) {
       if (ref.mounted) _fail(error, 'saving your progress');
     }
@@ -651,13 +805,17 @@ class HabitsController extends Notifier<HabitsState> {
 
   /// Folds a log into the loaded window and re-resolves the day from it.
   void _applyLocally(HabitLog log) {
+    _fold(log);
+    _publish(habits: state.habits, dateKey: state.selectedDate);
+  }
+
+  void _fold(HabitLog log) {
     _cachedLogs = [
       for (final existing in _cachedLogs)
         if (existing.habitId != log.habitId || existing.date != log.date)
           existing,
       log,
     ];
-    _publish(habits: state.habits, dateKey: state.selectedDate);
   }
 
   Habit? _habitById(String id) {

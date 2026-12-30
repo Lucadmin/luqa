@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 
 abstract final class LuqaTheme {
+  static const fontFamily = 'Geist';
+
   static final light = _build(Brightness.light);
   static final dark = _build(Brightness.dark);
 
@@ -54,6 +56,7 @@ abstract final class LuqaTheme {
 
     final baseText = ThemeData(
       brightness: brightness,
+      fontFamily: fontFamily,
       useMaterial3: true,
     ).textTheme.apply(bodyColor: ink, displayColor: ink);
 
@@ -74,6 +77,12 @@ abstract final class LuqaTheme {
         fontSize: 22,
         height: 1.18,
         fontWeight: FontWeight.w600,
+      ),
+      titleMedium: baseText.titleMedium?.copyWith(
+        fontSize: 17,
+        height: 1.25,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 0,
       ),
       bodyLarge: baseText.bodyLarge?.copyWith(
         fontSize: 16,
@@ -105,6 +114,7 @@ abstract final class LuqaTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
+      fontFamily: fontFamily,
       colorScheme: scheme,
       scaffoldBackgroundColor: background,
       canvasColor: background,
@@ -233,6 +243,13 @@ abstract final class LuqaTheme {
           borderRadius: BorderRadius.vertical(
             top: Radius.circular(LuqaRadii.sheet),
           ),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        titleTextStyle: textTheme.titleLarge,
+        contentTextStyle: textTheme.bodyLarge,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(LuqaRadii.surface),
         ),
       ),
       snackBarTheme: SnackBarThemeData(

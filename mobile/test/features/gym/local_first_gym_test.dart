@@ -220,15 +220,17 @@ void main() {
       expect(history.points.last.dateKey, '2026-08-23');
     });
 
-    test('the heaviest and the best estimate come from the whole history',
-        () async {
-      await givenProgression();
+    test(
+      'the heaviest and the best estimate come from the whole history',
+      () async {
+        await givenProgression();
 
-      final history = await repository.loadExerciseHistory('bench');
-      expect(history.heaviest, 70.0);
-      // Epley on 70×8: 70 × (1 + 8/30).
-      expect(history.bestEver, closeTo(70 * (1 + 8 / 30), 0.0001));
-    });
+        final history = await repository.loadExerciseHistory('bench');
+        expect(history.heaviest, 70.0);
+        // Epley on 70×8: 70 × (1 + 8/30).
+        expect(history.bestEver, closeTo(70 * (1 + 8 / 30), 0.0001));
+      },
+    );
 
     test('the first session is a baseline, not a record', () async {
       await givenProgression();
@@ -275,7 +277,9 @@ void main() {
         ),
       );
 
-      final point = (await repository.loadExerciseHistory('squat')).points.single;
+      final point = (await repository.loadExerciseHistory(
+        'squat',
+      )).points.single;
       expect(point.totalReps, 8);
       expect(point.volume, 800);
       expect(point.topWeight, 100);
@@ -390,49 +394,58 @@ void main() {
       expect(history.points, hasLength(2));
     });
 
-    test('they are ordered by position in the workout, not arbitrarily',
-        () async {
-      // The order decides which one carries the record badge, so it cannot be
-      // left to whatever the database returns first.
-      await givenMergedIntoOneSession();
+    test(
+      'they are ordered by position in the workout, not arbitrarily',
+      () async {
+        // The order decides which one carries the record badge, so it cannot be
+        // left to whatever the database returns first.
+        await givenMergedIntoOneSession();
 
-      final history = await repository.loadExerciseHistory('lat');
-      expect(history.points.first.topWeight, 67);
-      expect(history.points.last.topWeight, 17.5);
-      // The heavier one came first, so the lighter one never beat it.
-      expect(history.points.last.isPersonalRecord, isFalse);
-    });
+        final history = await repository.loadExerciseHistory('lat');
+        expect(history.points.first.topWeight, 67);
+        expect(history.points.last.topWeight, 17.5);
+        // The heavier one came first, so the lighter one never beat it.
+        expect(history.points.last.isPersonalRecord, isFalse);
+      },
+    );
 
-    test('a workout saved against the retired id lands on the survivor',
-        () async {
-      await givenExercise('lat', 'Lat pulldown');
-      await givenExercise('lat-typo', 'Lat puldown');
-      await local.recordMerge('lat-typo', 'lat');
+    test(
+      'a workout saved against the retired id lands on the survivor',
+      () async {
+        await givenExercise('lat', 'Lat pulldown');
+        await givenExercise('lat-typo', 'Lat puldown');
+        await local.recordMerge('lat-typo', 'lat');
 
-      final session = await repository.createSession(
-        dateKey: '2026-08-28',
-        locationId: null,
-      );
-      await repository.saveSession(
-        session.id,
-        _write(
-          exercises: [
-            _lift(
-              'Lat puldown',
-              exerciseId: 'lat-typo',
-              sets: const [GymSetWrite(weight: 70, reps: 8)],
-            ),
-          ],
-        ),
-      );
+        final session = await repository.createSession(
+          dateKey: '2026-08-28',
+          locationId: null,
+        );
+        await repository.saveSession(
+          session.id,
+          _write(
+            exercises: [
+              _lift(
+                'Lat puldown',
+                exerciseId: 'lat-typo',
+                sets: const [GymSetWrite(weight: 70, reps: 8)],
+              ),
+            ],
+          ),
+        );
 
-      // Filed under the surviving exercise rather than the one just retired.
-      expect((await repository.loadExerciseHistory('lat')).points, hasLength(1));
-      expect(
-        (await repository.loadSession(session.id)).exercises.single.exerciseId,
-        'lat',
-      );
-    });
+        // Filed under the surviving exercise rather than the one just retired.
+        expect(
+          (await repository.loadExerciseHistory('lat')).points,
+          hasLength(1),
+        );
+        expect(
+          (await repository.loadSession(
+            session.id,
+          )).exercises.single.exerciseId,
+          'lat',
+        );
+      },
+    );
   });
 
   group('throwing things away', () {
@@ -521,45 +534,51 @@ void main() {
       expect(queue.pending.whereType<UpdateExercise>(), hasLength(1));
     });
 
-    test('an exercise nothing was logged against is deleted outright', () async {
-      await givenExercise('curls', 'Preacher curls');
+    test(
+      'an exercise nothing was logged against is deleted outright',
+      () async {
+        await givenExercise('curls', 'Preacher curls');
 
-      final removal = await repository.deleteExercise('curls');
+        final removal = await repository.deleteExercise('curls');
 
-      expect(removal.deleted, isTrue);
-      expect(removal.archived, isFalse);
-      expect((await repository.loadOverview()).exerciseById('curls'), isNull);
-      expect((queue.pending.single as DeleteExercise).name, 'Preacher curls');
-    });
+        expect(removal.deleted, isTrue);
+        expect(removal.archived, isFalse);
+        expect((await repository.loadOverview()).exerciseById('curls'), isNull);
+        expect((queue.pending.single as DeleteExercise).name, 'Preacher curls');
+      },
+    );
 
-    test('an exercise with history is archived, and the workout keeps it', () async {
-      await givenExercise('bench', 'Bench press');
-      final session = await repository.createSession(
-        dateKey: '2026-08-27',
-        locationId: null,
-      );
-      await repository.saveSession(
-        session.id,
-        _write(
-          exercises: [
-            _lift(
-              'Bench press',
-              exerciseId: 'bench',
-              sets: const [GymSetWrite(weight: 70, reps: 8)],
-            ),
-          ],
-        ),
-      );
+    test(
+      'an exercise with history is archived, and the workout keeps it',
+      () async {
+        await givenExercise('bench', 'Bench press');
+        final session = await repository.createSession(
+          dateKey: '2026-08-27',
+          locationId: null,
+        );
+        await repository.saveSession(
+          session.id,
+          _write(
+            exercises: [
+              _lift(
+                'Bench press',
+                exerciseId: 'bench',
+                sets: const [GymSetWrite(weight: 70, reps: 8)],
+              ),
+            ],
+          ),
+        );
 
-      final removal = await repository.deleteExercise('bench');
+        final removal = await repository.deleteExercise('bench');
 
-      expect(removal.archived, isTrue);
-      expect(removal.deleted, isFalse);
-      final overview = await repository.loadOverview();
-      expect(overview.exerciseById('bench'), isNull);
-      // The workout still reads the way it was written.
-      expect(overview.sessions.single.exercises.single.name, 'Bench press');
-    });
+        expect(removal.archived, isTrue);
+        expect(removal.deleted, isFalse);
+        final overview = await repository.loadOverview();
+        expect(overview.exerciseById('bench'), isNull);
+        // The workout still reads the way it was written.
+        expect(overview.sessions.single.exercises.single.name, 'Bench press');
+      },
+    );
   });
 
   group('an id the server chose instead', () {
@@ -577,8 +596,10 @@ void main() {
       await local.remapId('gym_location', home.id, 'server-home');
 
       expect((await local.locations()).single.id, 'server-home');
-      expect((await repository.loadSession(session.id)).locationId,
-          'server-home');
+      expect(
+        (await repository.loadSession(session.id)).locationId,
+        'server-home',
+      );
     });
   });
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:luqa/design_system/luqa_form_sheet.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/money/presentation/widgets/identity_picker.dart';
 import 'package:luqa/features/money/presentation/widgets/person_avatar.dart';
@@ -18,28 +19,27 @@ import 'package:luqa/features/people/domain/person.dart';
 /// A name is the whole requirement. Everything else is behind "More", because
 /// most people are added mid-conversation and the rest can wait for a moment
 /// when it is worth writing down.
-Future<Person?> showPersonEditorSheet(BuildContext context, WidgetRef ref) {
-  return showModalBottomSheet<Person>(
-    context: context,
-    useRootNavigator: true,
-    useSafeArea: true,
-    isScrollControlled: true,
-    builder: (context) => Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: const _PersonEditorSheet(),
-    ),
-  );
-}
+///
+/// [name] is what was already typed, when it was typed into the search.
+Future<Person?> showPersonEditorSheet(
+  BuildContext context, {
+  String name = '',
+}) => showLuqaFormSheet<Person>(
+  context,
+  builder: (context) => _PersonEditorSheet(name: name),
+);
 
 class _PersonEditorSheet extends ConsumerStatefulWidget {
-  const _PersonEditorSheet();
+  const _PersonEditorSheet({required this.name});
+
+  final String name;
 
   @override
   ConsumerState<_PersonEditorSheet> createState() => _PersonEditorSheetState();
 }
 
 class _PersonEditorSheetState extends ConsumerState<_PersonEditorSheet> {
-  final _name = TextEditingController();
+  late final _name = TextEditingController(text: widget.name);
   final _nickname = TextEditingController();
 
   late int _colorValue = identitySpectrum.first;
@@ -48,6 +48,7 @@ class _PersonEditorSheetState extends ConsumerState<_PersonEditorSheet> {
   int? _cadenceDays;
   bool _more = false;
   bool _saving = false;
+  String? _error;
 
   @override
   void dispose() {
@@ -55,6 +56,15 @@ class _PersonEditorSheetState extends ConsumerState<_PersonEditorSheet> {
     _nickname.dispose();
     super.dispose();
   }
+
+  /// Whether closing now would lose something that was entered here.
+  bool get _dirty =>
+      _name.text.trim() != widget.name ||
+      _nickname.text.trim().isNotEmpty ||
+      _colorValue != identitySpectrum.first ||
+      _emoji != null ||
+      _birthday != null ||
+      _cadenceDays != null;
 
   Future<void> _pickBirthday() async {
     final now = ref.read(peopleNowProvider);
@@ -85,7 +95,10 @@ class _PersonEditorSheetState extends ConsumerState<_PersonEditorSheet> {
   Future<void> _save() async {
     final name = _name.text.trim();
     if (name.isEmpty || _saving) return;
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
 
     final nickname = _nickname.text.trim();
     final created = await ref
@@ -102,7 +115,10 @@ class _PersonEditorSheetState extends ConsumerState<_PersonEditorSheet> {
         );
     if (!mounted) return;
     if (created == null) {
-      setState(() => _saving = false);
+      setState(() {
+        _saving = false;
+        _error = ref.read(peopleControllerProvider).error;
+      });
       return;
     }
     Navigator.of(context).pop(created);
@@ -114,133 +130,116 @@ class _PersonEditorSheetState extends ConsumerState<_PersonEditorSheet> {
     final name = _name.text.trim();
     final birthday = _birthday;
 
-    return SafeArea(
-      top: false,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(
-          LuqaSpacing.lg,
-          LuqaSpacing.sm,
-          LuqaSpacing.lg,
-          LuqaSpacing.lg,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                PersonAvatar(
-                  name: name.isEmpty ? '?' : name,
-                  colorValue: _colorValue,
-                  emoji: _emoji,
-                  size: 44,
+    return LuqaFormSheet(
+      title: 'New person',
+      actionLabel: 'Add person',
+      onAction: name.isEmpty ? null : _save,
+      isDirty: _dirty,
+      isBusy: _saving,
+      error: _error,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              PersonAvatar(
+                name: name.isEmpty ? '?' : name,
+                colorValue: _colorValue,
+                emoji: _emoji,
+                size: 44,
+              ),
+              const SizedBox(width: LuqaSpacing.md),
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('person-name'),
+                  controller: _name,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.words,
+                  textInputAction: TextInputAction.done,
+                  decoration: const InputDecoration(labelText: 'Name'),
+                  onChanged: (_) => setState(() {}),
+                  onSubmitted: (_) => _save(),
                 ),
-                const SizedBox(width: LuqaSpacing.md),
-                Expanded(
-                  child: Text('New person', style: theme.textTheme.titleLarge),
-                ),
-              ],
-            ),
-            const SizedBox(height: LuqaSpacing.lg),
-            TextField(
-              key: const ValueKey('person-name'),
-              controller: _name,
-              autofocus: true,
-              textCapitalization: TextCapitalization.words,
-              textInputAction: TextInputAction.done,
-              decoration: const InputDecoration(labelText: 'Name'),
-              onChanged: (_) => setState(() {}),
-              onSubmitted: (_) => _save(),
-            ),
-            const SizedBox(height: LuqaSpacing.md),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                key: const ValueKey('person-more'),
-                onPressed: () => setState(() => _more = !_more),
-                icon: Icon(
-                  _more ? Icons.expand_less_rounded : Icons.expand_more_rounded,
-                ),
-                label: Text(_more ? 'Less' : 'More'),
-              ),
-            ),
-            if (_more) ...[
-              const SizedBox(height: LuqaSpacing.sm),
-              TextField(
-                key: const ValueKey('person-nickname'),
-                controller: _nickname,
-                textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(
-                  labelText: 'Nickname',
-                  helperText: 'What you actually call them',
-                ),
-              ),
-              const SizedBox(height: LuqaSpacing.xl),
-              _FieldLabel('Birthday'),
-              const SizedBox(height: LuqaSpacing.sm),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      key: const ValueKey('person-birthday'),
-                      onPressed: _pickBirthday,
-                      child: Text(
-                        birthday == null
-                            ? 'Add a birthday'
-                            : formatBirthday(birthday),
-                      ),
-                    ),
-                  ),
-                  if (birthday != null)
-                    IconButton(
-                      tooltip: 'Clear birthday',
-                      onPressed: () => setState(() => _birthday = null),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                ],
-              ),
-              const SizedBox(height: LuqaSpacing.xl),
-              _FieldLabel('Stay in touch'),
-              const SizedBox(height: LuqaSpacing.xs),
-              Text(
-                // Said plainly, because an empty cadence is the right answer
-                // for most people and the field should not imply otherwise.
-                'Optional. Only people with a rhythm ever show up as overdue.',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: LuqaSpacing.sm),
-              _CadencePicker(
-                selected: _cadenceDays,
-                onChanged: (value) => setState(() => _cadenceDays = value),
-              ),
-              const SizedBox(height: LuqaSpacing.xl),
-              _FieldLabel('Colour'),
-              const SizedBox(height: LuqaSpacing.sm),
-              IdentityColorPicker(
-                selected: _colorValue,
-                onChanged: (value) => setState(() => _colorValue = value),
-              ),
-              const SizedBox(height: LuqaSpacing.lg),
-              _FieldLabel('Glyph'),
-              const SizedBox(height: LuqaSpacing.sm),
-              IdentityEmojiPicker(
-                selected: _emoji,
-                onChanged: (value) => setState(() => _emoji = value),
               ),
             ],
+          ),
+          const SizedBox(height: LuqaSpacing.sm),
+          TextButton.icon(
+            key: const ValueKey('person-more'),
+            onPressed: () => setState(() => _more = !_more),
+            icon: Icon(
+              _more ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+            ),
+            label: Text(_more ? 'Less' : 'More'),
+          ),
+          if (_more) ...[
+            const SizedBox(height: LuqaSpacing.sm),
+            TextField(
+              key: const ValueKey('person-nickname'),
+              controller: _nickname,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(
+                labelText: 'Nickname',
+                helperText: 'What you actually call them',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
             const SizedBox(height: LuqaSpacing.xl),
-            SizedBox(
-              height: 52,
-              width: double.infinity,
-              child: FilledButton(
-                key: const ValueKey('person-save'),
-                onPressed: name.isEmpty || _saving ? null : _save,
-                child: const Text('Add person'),
+            _FieldLabel('Birthday'),
+            const SizedBox(height: LuqaSpacing.sm),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    key: const ValueKey('person-birthday'),
+                    onPressed: _pickBirthday,
+                    child: Text(
+                      birthday == null
+                          ? 'Add a birthday'
+                          : formatBirthday(birthday),
+                    ),
+                  ),
+                ),
+                if (birthday != null)
+                  IconButton(
+                    tooltip: 'Clear birthday',
+                    onPressed: () => setState(() => _birthday = null),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+              ],
+            ),
+            const SizedBox(height: LuqaSpacing.xl),
+            _FieldLabel('Stay in touch'),
+            const SizedBox(height: LuqaSpacing.xs),
+            Text(
+              // Said plainly, because an empty cadence is the right answer
+              // for most people and the field should not imply otherwise.
+              'Optional. Only people with a rhythm ever show up as overdue.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
+            const SizedBox(height: LuqaSpacing.sm),
+            _CadencePicker(
+              selected: _cadenceDays,
+              onChanged: (value) => setState(() => _cadenceDays = value),
+            ),
+            const SizedBox(height: LuqaSpacing.xl),
+            _FieldLabel('Colour'),
+            const SizedBox(height: LuqaSpacing.sm),
+            IdentityColorPicker(
+              selected: _colorValue,
+              onChanged: (value) => setState(() => _colorValue = value),
+            ),
+            const SizedBox(height: LuqaSpacing.lg),
+            _FieldLabel('Glyph'),
+            const SizedBox(height: LuqaSpacing.sm),
+            IdentityEmojiPicker(
+              selected: _emoji,
+              onChanged: (value) => setState(() => _emoji = value),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }

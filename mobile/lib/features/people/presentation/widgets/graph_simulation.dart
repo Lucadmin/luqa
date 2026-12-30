@@ -105,6 +105,20 @@ class GraphSimulation {
     }
   }
 
+  /// Starts from where [previous] had got to, for a graph that changed rather
+  /// than one being opened. Anybody it did not have keeps the place they were
+  /// seeded at.
+  void resumeFrom(GraphSimulation previous) {
+    for (final node in nodes) {
+      final was = previous.node(node.id);
+      if (was == null || node.pinned) continue;
+      node.position = _clamped(was.position - previous.center + center, node);
+    }
+    // Enough to absorb the change, and far less than it takes to untangle a
+    // graph from nothing.
+    alpha = 0.4;
+  }
+
   /// Puts heat back in. Called when a drag starts, and again on release so the
   /// neighbours have time to follow.
   void reheat({double to = 0.4}) {

@@ -17,8 +17,6 @@ Person _person(String id, {String? name, bool archived = false}) => Person(
   archived: archived,
 );
 
-
-
 ExpenseWrite _write({
   int amountCents = 3000,
   String? paidByPersonId,
@@ -48,20 +46,23 @@ CreateExpense _create(String id, {ExpenseWrite? write}) => CreateExpense(
 
 void main() {
   group('folding the queue', () {
-    test('editing an unsent bill rewrites the create, not a second request', () {
-      final queue = foldMoney(
-        [_create('bill')],
-        UpdateExpense(
-          expenseId: 'bill',
-          write: _write(amountCents: 5000),
-          previous: _create('bill').expense,
-          queuedAt: _at,
-        ),
-      );
-      expect(queue, hasLength(1));
-      expect(queue.single, isA<CreateExpense>());
-      expect((queue.single as CreateExpense).write.amountCents, 5000);
-    });
+    test(
+      'editing an unsent bill rewrites the create, not a second request',
+      () {
+        final queue = foldMoney(
+          [_create('bill')],
+          UpdateExpense(
+            expenseId: 'bill',
+            write: _write(amountCents: 5000),
+            previous: _create('bill').expense,
+            queuedAt: _at,
+          ),
+        );
+        expect(queue, hasLength(1));
+        expect(queue.single, isA<CreateExpense>());
+        expect((queue.single as CreateExpense).write.amountCents, 5000);
+      },
+    );
 
     test('five edits to one bill leave one request', () {
       var queue = <MoneyMutation>[];
@@ -125,28 +126,32 @@ void main() {
     });
 
     test('an edit to an unsent person folds into their create', () {
-      final queue = foldMoney(
-        [CreatePerson(person: _person('mira', name: 'Mira'), queuedAt: _at)],
-        UpdatePerson(personId: 'mira', name: 'Mira K', queuedAt: _at),
-      );
+      final queue = foldMoney([
+        CreatePerson(
+          person: _person('mira', name: 'Mira'),
+          queuedAt: _at,
+        ),
+      ], UpdatePerson(personId: 'mira', name: 'Mira K', queuedAt: _at));
       expect(queue, hasLength(1));
       expect((queue.single as CreatePerson).person.name, 'Mira K');
     });
 
-    test('clearing a glyph survives a later merge that does not mention it', () {
-      var queue = foldMoney(
-        [],
-        UpdatePerson(personId: 'mira', clearEmoji: true, queuedAt: _at),
-      );
-      queue = foldMoney(
-        queue,
-        UpdatePerson(personId: 'mira', name: 'Mira', queuedAt: _at),
-      );
-      expect((queue.single as UpdatePerson).clearEmoji, isTrue);
-      expect((queue.single as UpdatePerson).emoji, isNull);
-    });
+    test(
+      'clearing a glyph survives a later merge that does not mention it',
+      () {
+        var queue = foldMoney(
+          [],
+          UpdatePerson(personId: 'mira', clearEmoji: true, queuedAt: _at),
+        );
+        queue = foldMoney(
+          queue,
+          UpdatePerson(personId: 'mira', name: 'Mira', queuedAt: _at),
+        );
+        expect((queue.single as UpdatePerson).clearEmoji, isTrue);
+        expect((queue.single as UpdatePerson).emoji, isNull);
+      },
+    );
   });
-
 
   group('remapping ids the server renamed', () {
     test('a queued bill follows the person to their real id', () {
@@ -240,19 +245,18 @@ void main() {
       final remapped = remapPersonId(queue, 'local-mira', 'server-mira');
 
       expect(
-        remapped.map((m) => switch (m) {
-          AddPersonNote(:final personId) => personId,
-          MarkPersonSeen(:final personId) => personId,
-          AddPersonPlace(:final personId) => personId,
-          _ => 'unexpected',
-        }),
+        remapped.map(
+          (m) => switch (m) {
+            AddPersonNote(:final personId) => personId,
+            MarkPersonSeen(:final personId) => personId,
+            AddPersonPlace(:final personId) => personId,
+            _ => 'unexpected',
+          },
+        ),
         everyElement('server-mira'),
       );
       // The rows they create keep their own ids: only the person moved.
-      expect(
-        remapped.whereType<AddPersonNote>().single.noteId,
-        'note-1',
-      );
+      expect(remapped.whereType<AddPersonNote>().single.noteId, 'note-1');
     });
 
     test('a profile write for somebody else is left alone', () {
@@ -284,7 +288,10 @@ void main() {
           queuedAt: _at,
         ),
         DeleteExpense(previous: _create('bill').expense, queuedAt: _at),
-        CreatePerson(person: _person('mira', name: 'Mira'), queuedAt: _at),
+        CreatePerson(
+          person: _person('mira', name: 'Mira'),
+          queuedAt: _at,
+        ),
         UpdatePerson(
           personId: 'mira',
           name: 'Mira K',
@@ -414,9 +421,7 @@ void main() {
             nickname: 'Jo',
             birthday: const Birthday(month: 2, day: 29, year: 1996),
             cadenceDays: 61,
-            notes: [
-              PersonNote(id: 'n', body: 'Ceramics', createdAt: _at),
-            ],
+            notes: [PersonNote(id: 'n', body: 'Ceramics', createdAt: _at)],
             places: const [
               PersonPlace(
                 id: 'p',
@@ -468,6 +473,98 @@ void main() {
         }),
         isNull,
       );
+    });
+  });
+
+  group('an edit never overtakes what it depends on', () {
+    UpdateExpense edit(ExpenseWrite write) => UpdateExpense(
+      expenseId: 'bill',
+      write: write,
+      previous: _create('bill').expense,
+      queuedAt: _at,
+    );
+
+    test('a bill edited to name somebody newer waits behind them', () {
+      final queue = foldMoney(
+        [_create('bill'), CreatePerson(person: _person('ines'), queuedAt: _at)],
+        edit(_write(participants: const [SplitParticipant(personId: 'ines')])),
+      );
+
+      expect(queue, hasLength(3));
+      expect(queue.last, isA<UpdateExpense>());
+      // The bill itself still goes first, without her.
+      final create = queue.first as CreateExpense;
+      expect(create.write.participants.single.personId, 'mira');
+    });
+
+    test('and the next edit folds into that one, not into the create', () {
+      var queue = foldMoney(
+        [_create('bill'), CreatePerson(person: _person('ines'), queuedAt: _at)],
+        edit(_write(participants: const [SplitParticipant(personId: 'ines')])),
+      );
+      queue = foldMoney(queue, edit(_write(amountCents: 7000)));
+
+      expect(queue, hasLength(3));
+      expect((queue.first as CreateExpense).write.amountCents, 3000);
+      expect((queue.last as UpdateExpense).write.amountCents, 7000);
+    });
+
+    test('a correction the create has no field for is sent on its own', () {
+      final queue = foldMoney([
+        CreatePerson(person: _person('ines'), queuedAt: _at),
+      ], UpdatePerson(personId: 'ines', lastSeenAt: _at, queuedAt: _at));
+      expect(queue, hasLength(2));
+      expect((queue.last as UpdatePerson).lastSeenAt, _at);
+    });
+
+    test('removing somebody the server has keeps what was said about them', () {
+      // They are archived if they were ever on a bill, and then the note is
+      // still theirs.
+      final queue = foldMoney([
+        UpdatePerson(personId: 'mira', name: 'Mira K', queuedAt: _at),
+      ], DeletePerson(personId: 'mira', queuedAt: _at));
+      expect(queue, hasLength(2));
+      expect(queue.first, isA<UpdatePerson>());
+    });
+  });
+
+  group('a rename loses nothing it passes through', () {
+    test('a corrected last-seen date survives', () {
+      final queue = remapPersonId(
+        [UpdatePerson(personId: 'local', lastSeenAt: _at, queuedAt: _at)],
+        'local',
+        'server',
+      );
+      expect((queue.single as UpdatePerson).personId, 'server');
+      expect((queue.single as UpdatePerson).lastSeenAt, _at);
+
+      final cleared = remapPersonId(
+        [UpdatePerson(personId: 'local', clearLastSeen: true, queuedAt: _at)],
+        'local',
+        'server',
+      );
+      expect((cleared.single as UpdatePerson).clearLastSeen, isTrue);
+    });
+
+    test('a bill naming both ids of one person names them once', () {
+      final queue = remapPersonId(
+        [
+          _create(
+            'bill',
+            write: _write(
+              participants: const [
+                SplitParticipant(personId: 'local', amountCents: 500),
+                SplitParticipant(personId: 'server', amountCents: 700),
+              ],
+            ),
+          ),
+        ],
+        'local',
+        'server',
+      );
+      final only = (queue.single as CreateExpense).write.participants.single;
+      expect(only.personId, 'server');
+      expect(only.amountCents, 1200);
     });
   });
 }

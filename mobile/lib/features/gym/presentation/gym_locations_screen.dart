@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:luqa/design_system/luqa_form_sheet.dart';
+import 'package:luqa/design_system/luqa_section_header.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/gym/application/gym_overview_controller.dart';
 import 'package:luqa/features/gym/domain/gym_models.dart';
@@ -16,37 +18,10 @@ class GymLocationsScreen extends ConsumerWidget {
     final active = locations.where((item) => !item.archived).toList();
     final archived = locations.where((item) => item.archived).toList();
 
-    Future<void> edit([GymLocation? location]) async {
-      final draft = await showModalBottomSheet<_LocationDraft>(
-        context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        builder: (context) => _LocationEditor(location: location),
-      );
-      if (draft == null || !context.mounted) return;
-      final saved = location == null
-          ? await controller.createLocation(
-              name: draft.name,
-              code: draft.code,
-              colorValue: draft.colorValue,
-            )
-          : await controller.updateLocation(
-              id: location.id,
-              name: draft.name,
-              code: draft.code,
-              colorValue: draft.colorValue,
-            );
-      if (!saved && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              ref.read(gymOverviewControllerProvider).error ??
-                  'Could not save gym.',
-            ),
-          ),
-        );
-      }
-    }
+    Future<void> edit([GymLocation? location]) => showLuqaFormSheet<void>(
+      context,
+      builder: (context) => _LocationEditor(location: location),
+    );
 
     Future<void> setArchived(GymLocation location, bool archived) async {
       final saved = await controller.updateLocation(
@@ -87,12 +62,13 @@ class GymLocationsScreen extends ConsumerWidget {
               ),
               children: [
                 Text(
-                  'Machine weights stay separate by gym. Changing a workout’s gym never changes its entered sets.',
-                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                  'Weights are kept per gym. Switching a workout’s gym keeps '
+                  'its sets.',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
-                const SizedBox(height: LuqaSpacing.xxl),
+                const SizedBox(height: LuqaSpacing.lg),
                 if (active.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(
@@ -113,12 +89,8 @@ class GymLocationsScreen extends ConsumerWidget {
                     const Divider(),
                   ],
                 if (archived.isNotEmpty) ...[
-                  const SizedBox(height: LuqaSpacing.section),
-                  Text(
-                    'Archived',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: LuqaSpacing.md),
+                  const SizedBox(height: LuqaSpacing.xl),
+                  const LuqaSectionHeader('Archived'),
                   for (final location in archived) ...[
                     _LocationRow(
                       location: location,
@@ -207,28 +179,18 @@ class _LocationRow extends StatelessWidget {
   }
 }
 
-class _LocationDraft {
-  const _LocationDraft({
-    required this.name,
-    required this.code,
-    required this.colorValue,
-  });
-
-  final String name;
-  final String code;
-  final int colorValue;
-}
-
-class _LocationEditor extends StatefulWidget {
+/// Adds a gym or changes one. It saves from inside the sheet, so a refusal is
+/// shown where the typing is and nothing typed is lost to it.
+class _LocationEditor extends ConsumerStatefulWidget {
   const _LocationEditor({this.location});
 
   final GymLocation? location;
 
   @override
-  State<_LocationEditor> createState() => _LocationEditorState();
+  ConsumerState<_LocationEditor> createState() => _LocationEditorState();
 }
 
-class _LocationEditorState extends State<_LocationEditor> {
+class _LocationEditorState extends ConsumerState<_LocationEditor> {
   static const colors = <int>[
     0xFF6543E8,
     0xFF2563EB,
@@ -246,6 +208,15 @@ class _LocationEditorState extends State<_LocationEditor> {
     text: widget.location?.code ?? '',
   );
   late int _colorValue = widget.location?.colorValue ?? colors.first;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _name.addListener(_redraw);
+    _code.addListener(_redraw);
+  }
 
   @override
   void dispose() {
@@ -254,34 +225,65 @@ class _LocationEditorState extends State<_LocationEditor> {
     super.dispose();
   }
 
-  void _save() {
+  void _redraw() {
+    if (mounted) setState(() {});
+  }
+
+  bool get _isDirty =>
+      _name.text != (widget.location?.name ?? '') ||
+      _code.text != (widget.location?.code ?? '') ||
+      _colorValue != (widget.location?.colorValue ?? colors.first);
+
+  Future<void> _save() async {
     final name = _name.text.trim();
     final code = _code.text.trim().toUpperCase();
-    if (name.isEmpty || code.isEmpty) return;
-    Navigator.pop(
-      context,
-      _LocationDraft(name: name, code: code, colorValue: _colorValue),
-    );
+    if (name.isEmpty || code.isEmpty || _saving) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    final controller = ref.read(gymOverviewControllerProvider.notifier);
+    final location = widget.location;
+    final saved = location == null
+        ? await controller.createLocation(
+            name: name,
+            code: code,
+            colorValue: _colorValue,
+          )
+        : await controller.updateLocation(
+            id: location.id,
+            name: name,
+            code: code,
+            colorValue: _colorValue,
+          );
+    if (!mounted) return;
+    if (saved) {
+      Navigator.pop(context);
+      return;
+    }
+    setState(() {
+      _saving = false;
+      _error =
+          ref.read(gymOverviewControllerProvider).error ??
+          'Could not save gym.';
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        LuqaSpacing.xl,
-        LuqaSpacing.sm,
-        LuqaSpacing.xl,
-        MediaQuery.viewInsetsOf(context).bottom + LuqaSpacing.xl,
-      ),
+    return LuqaFormSheet(
+      title: widget.location == null ? 'Add gym' : 'Edit gym',
+      actionLabel: widget.location == null ? 'Add gym' : 'Save changes',
+      onAction: _name.text.trim().isEmpty || _code.text.trim().isEmpty
+          ? null
+          : _save,
+      isDirty: _isDirty,
+      isBusy: _saving,
+      error: _error,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            widget.location == null ? 'Add gym' : 'Edit gym',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: LuqaSpacing.xl),
           TextField(
             controller: _name,
             autofocus: widget.location == null,
@@ -340,14 +342,6 @@ class _LocationEditorState extends State<_LocationEditor> {
                   ),
                 ),
             ],
-          ),
-          const SizedBox(height: LuqaSpacing.xl),
-          SizedBox(
-            height: 48,
-            child: FilledButton(
-              onPressed: _save,
-              child: Text(widget.location == null ? 'Add gym' : 'Save changes'),
-            ),
           ),
         ],
       ),

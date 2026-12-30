@@ -113,7 +113,13 @@ class FlutterSecureCredentialStore implements SecureCredentialStore {
 
   @override
   Future<String> getOrCreateDeviceId() async {
-    final existing = await _storage.read(key: _deviceIdKey);
+    String? existing;
+    try {
+      existing = await _storage.read(key: _deviceIdKey);
+    } on Object {
+      // A value the keystore can no longer decrypt is as good as none. Failing
+      // here would make signing in, the way out of that state, impossible.
+    }
     if (existing != null && existing.length >= 8) return existing;
 
     final random = Random.secure();

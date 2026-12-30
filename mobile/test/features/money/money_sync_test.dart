@@ -77,9 +77,7 @@ class _Stack {
     remote = _FlakyMoneyRepository(FakeMoneyRepository.sample())
       ..offline = offline;
     this.outbox = outbox ?? _MemoryOutbox();
-    this.store =
-        store ??
-        openTestStore();
+    this.store = store ?? openTestStore();
     this.discardLog = discardLog ?? _MemoryDiscardLog();
     local = MoneyLocalStore(namespace: 'user-a', store: this.store);
     container = ProviderContainer(
@@ -118,10 +116,9 @@ class _Stack {
   Future<void> warmUp() async {
     final seed = await remote.inner.loadOverview();
     await local.setCurrency(seed.currency);
-    await local.applyPeople(
-      [for (final balance in seed.people) balance.person],
-      const [],
-    );
+    await local.applyPeople([
+      for (final balance in seed.people) balance.person,
+    ], const []);
     await local.applyGroups(seed.groups, const []);
     await local.applyExpenses(
       (await remote.inner.loadExpenses(limit: 100)).expenses,
@@ -195,7 +192,10 @@ class _FlakyMoneyRepository implements MoneyRepository {
   }
 
   @override
-  Future<Expense> createExpense({String? id, required ExpenseWrite write}) async {
+  Future<Expense> createExpense({
+    String? id,
+    required ExpenseWrite write,
+  }) async {
     _guard();
     if (write.participants.any((p) => p.personId == rejectExpensesFor)) {
       // Shaped exactly like the route's refusal, so the reason the user is
@@ -267,7 +267,10 @@ class _FlakyMoneyRepository implements MoneyRepository {
   }
 
   @override
-  Future<PersonGroup> createGroup({String? id, required GroupWrite write}) async {
+  Future<PersonGroup> createGroup({
+    String? id,
+    required GroupWrite write,
+  }) async {
     _guard();
     return inner.createGroup(id: id, write: write);
   }
@@ -329,45 +332,49 @@ ExpenseWrite _dinner({int amountCents = 3000}) => ExpenseWrite(
 );
 
 void main() {
-  test('a bill split with no signal reaches the server when it returns',
-      () async {
-    final stack = _Stack(offline: true);
-    addTearDown(stack.dispose);
-    await stack.settle();
+  test(
+    'a bill split with no signal reaches the server when it returns',
+    () async {
+      final stack = _Stack(offline: true);
+      addTearDown(stack.dispose);
+      await stack.settle();
 
-    await stack.money.saveExpense(write: _dinner());
-    await stack.settle();
+      await stack.money.saveExpense(write: _dinner());
+      await stack.settle();
 
-    expect(stack.syncState.pending, 1);
-    expect(stack.remote.inner.savedExpenses, isEmpty);
+      expect(stack.syncState.pending, 1);
+      expect(stack.remote.inner.savedExpenses, isEmpty);
 
-    stack.remote.offline = false;
-    await stack.engine.sync();
-    await stack.settle();
+      stack.remote.offline = false;
+      await stack.engine.sync();
+      await stack.settle();
 
-    expect(stack.syncState.pending, 0);
-    expect(stack.remote.inner.savedExpenses.single.amountCents, 3000);
-  });
+      expect(stack.syncState.pending, 0);
+      expect(stack.remote.inner.savedExpenses.single.amountCents, 3000);
+    },
+  );
 
-  test('the queue survives being killed and is sent on the next launch',
-      () async {
-    final outbox = _MemoryOutbox();
-    final first = _Stack(offline: true, outbox: outbox);
-    await first.settle();
-    await first.money.saveExpense(write: _dinner(amountCents: 4200));
-    await first.settle();
-    expect(outbox.stored, hasLength(1));
-    first.dispose();
+  test(
+    'the queue survives being killed and is sent on the next launch',
+    () async {
+      final outbox = _MemoryOutbox();
+      final first = _Stack(offline: true, outbox: outbox);
+      await first.settle();
+      await first.money.saveExpense(write: _dinner(amountCents: 4200));
+      await first.settle();
+      expect(outbox.stored, hasLength(1));
+      first.dispose();
 
-    final second = _Stack(outbox: outbox);
-    addTearDown(second.dispose);
-    await second.settle();
-    await second.engine.sync();
-    await second.settle();
+      final second = _Stack(outbox: outbox);
+      addTearDown(second.dispose);
+      await second.settle();
+      await second.engine.sync();
+      await second.settle();
 
-    expect(second.remote.inner.savedExpenses.single.amountCents, 4200);
-    expect(outbox.stored, isEmpty);
-  });
+      expect(second.remote.inner.savedExpenses.single.amountCents, 4200);
+      expect(outbox.stored, isEmpty);
+    },
+  );
 
   test('a bill follows a person to the id the server chose for them', () async {
     final stack = _Stack(offline: true);
@@ -407,28 +414,31 @@ void main() {
     );
   });
 
-  test('a refused write is dropped so the ones behind it can through', () async {
-    final stack = _Stack();
-    addTearDown(stack.dispose);
-    await stack.warmUp();
+  test(
+    'a refused write is dropped so the ones behind it can through',
+    () async {
+      final stack = _Stack();
+      addTearDown(stack.dispose);
+      await stack.warmUp();
 
-    // Nobody by this id exists, so the server refuses the bill outright.
-    stack.remote.rejectExpensesFor = 'ghost';
-    await stack.money.saveExpense(
-      write: _dinner().copyWith(
-        participants: const [SplitParticipant(personId: 'ghost')],
-      ),
-    );
-    await stack.money.saveExpense(write: _dinner(amountCents: 5500));
-    await stack.settle();
-    await stack.engine.sync();
-    await stack.settle();
+      // Nobody by this id exists, so the server refuses the bill outright.
+      stack.remote.rejectExpensesFor = 'ghost';
+      await stack.money.saveExpense(
+        write: _dinner().copyWith(
+          participants: const [SplitParticipant(personId: 'ghost')],
+        ),
+      );
+      await stack.money.saveExpense(write: _dinner(amountCents: 5500));
+      await stack.settle();
+      await stack.engine.sync();
+      await stack.settle();
 
-    // The doomed one is gone and the good one behind it landed, rather than
-    // the queue jamming behind a request that can never succeed.
-    expect(stack.syncState.pending, 0);
-    expect(stack.remote.inner.savedExpenses.single.amountCents, 5500);
-  });
+      // The doomed one is gone and the good one behind it landed, rather than
+      // the queue jamming behind a request that can never succeed.
+      expect(stack.syncState.pending, 0);
+      expect(stack.remote.inner.savedExpenses.single.amountCents, 5500);
+    },
+  );
 
   test('a write the server refused is reported, not silently lost', () async {
     final stack = _Stack();
@@ -437,9 +447,9 @@ void main() {
 
     stack.remote.rejectExpensesFor = 'ghost';
     await stack.money.saveExpense(
-      write: _dinner(amountCents: 4250).copyWith(
-        participants: const [SplitParticipant(personId: 'ghost')],
-      ),
+      write: _dinner(
+        amountCents: 4250,
+      ).copyWith(participants: const [SplitParticipant(personId: 'ghost')]),
     );
     await stack.settle();
     await stack.engine.sync();
@@ -457,57 +467,61 @@ void main() {
     expect(stack.state.discarded, hasLength(1));
   });
 
-  test('the notice survives the relaunch after the drain that lost it',
-      () async {
-    final log = _MemoryDiscardLog();
-    final first = _Stack(discardLog: log);
-    await first.warmUp();
-    first.remote.rejectExpensesFor = 'ghost';
-    await first.money.saveExpense(
-      write: _dinner().copyWith(
-        participants: const [SplitParticipant(personId: 'ghost')],
-      ),
-    );
-    await first.settle();
-    await first.engine.sync();
-    await first.settle();
-    expect(log.stored, hasLength(1));
-    // A queue very often drains on the resume before the phone goes back in a
-    // pocket; the notice cannot live only in memory.
-    first.dispose();
+  test(
+    'the notice survives the relaunch after the drain that lost it',
+    () async {
+      final log = _MemoryDiscardLog();
+      final first = _Stack(discardLog: log);
+      await first.warmUp();
+      first.remote.rejectExpensesFor = 'ghost';
+      await first.money.saveExpense(
+        write: _dinner().copyWith(
+          participants: const [SplitParticipant(personId: 'ghost')],
+        ),
+      );
+      await first.settle();
+      await first.engine.sync();
+      await first.settle();
+      expect(log.stored, hasLength(1));
+      // A queue very often drains on the resume before the phone goes back in a
+      // pocket; the notice cannot live only in memory.
+      first.dispose();
 
-    final second = _Stack(discardLog: log);
-    addTearDown(second.dispose);
-    await second.warmUp();
+      final second = _Stack(discardLog: log);
+      addTearDown(second.dispose);
+      await second.warmUp();
 
-    expect(second.syncState.discarded, hasLength(1));
-    expect(second.state.discarded, hasLength(1));
-  });
+      expect(second.syncState.discarded, hasLength(1));
+      expect(second.state.discarded, hasLength(1));
+    },
+  );
 
-  test('acknowledging it is the only thing left to do, and it sticks',
-      () async {
-    final log = _MemoryDiscardLog();
-    final stack = _Stack(discardLog: log);
-    addTearDown(stack.dispose);
-    await stack.warmUp();
+  test(
+    'acknowledging it is the only thing left to do, and it sticks',
+    () async {
+      final log = _MemoryDiscardLog();
+      final stack = _Stack(discardLog: log);
+      addTearDown(stack.dispose);
+      await stack.warmUp();
 
-    stack.remote.rejectExpensesFor = 'ghost';
-    await stack.money.saveExpense(
-      write: _dinner().copyWith(
-        participants: const [SplitParticipant(personId: 'ghost')],
-      ),
-    );
-    await stack.settle();
-    await stack.engine.sync();
-    await stack.settle();
-    expect(stack.state.discarded, hasLength(1));
+      stack.remote.rejectExpensesFor = 'ghost';
+      await stack.money.saveExpense(
+        write: _dinner().copyWith(
+          participants: const [SplitParticipant(personId: 'ghost')],
+        ),
+      );
+      await stack.settle();
+      await stack.engine.sync();
+      await stack.settle();
+      expect(stack.state.discarded, hasLength(1));
 
-    await stack.money.acknowledgeDiscarded();
-    await stack.settle();
+      await stack.money.acknowledgeDiscarded();
+      await stack.settle();
 
-    expect(stack.state.discarded, isEmpty);
-    expect(log.stored, isEmpty);
-  });
+      expect(stack.state.discarded, isEmpty);
+      expect(log.stored, isEmpty);
+    },
+  );
 
   test('a queue that merely stalls reports nothing lost', () async {
     final stack = _Stack(offline: true);

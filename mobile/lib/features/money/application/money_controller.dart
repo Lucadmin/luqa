@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:luqa/core/network/network_failure.dart';
 import 'package:luqa/core/sync/outbox.dart';
@@ -9,10 +11,19 @@ import 'package:luqa/features/money/data/money_repository.dart';
 import 'package:luqa/features/money/domain/money_models.dart';
 
 /// "Now" as the money tab sees it, so tests can pin the day a bill defaults to.
-final moneyNowProvider = Provider<DateTime>((ref) => DateTime.now());
+///
+/// Read again whenever the app comes back to the foreground, and by each sheet
+/// that dates something as it opens. The process can outlive the day by a week,
+/// and a clock read once would file every bill of that week under its Monday.
+final moneyNowProvider = Provider<DateTime>((ref) {
+  final lifecycle = AppLifecycleListener(onResume: ref.invalidateSelf);
+  ref.onDispose(lifecycle.dispose);
+  return DateTime.now();
+});
 
-final moneyControllerProvider =
-    NotifierProvider<MoneyController, MoneyState>(MoneyController.new);
+final moneyControllerProvider = NotifierProvider<MoneyController, MoneyState>(
+  MoneyController.new,
+);
 
 class MoneyState {
   const MoneyState({
@@ -106,13 +117,23 @@ class MoneyController extends Notifier<MoneyState> {
           discarded: next.discarded,
         );
       }
-      if (previous != null && next.rounds > previous.rounds) {
+      if (previous == null) return;
+      if (next.rounds > previous.rounds) {
         unawaited(load(refresh: true));
+      } else if (previous.isSyncing && !next.isSyncing) {
+        // An attempt that got nowhere still follows a write, and it need not
+        // have been one of ours: the People tab shares the queue and the
+        // tables. Somebody added there offline has to be here to split with.
+        unawaited(_resync());
       }
     });
 
     Future<void>.microtask(() => load(allowCache: true));
-    return const MoneyState();
+    // The queue is up long before anybody opens this tab, and what it has
+    // already found out — a write that was lost, above all — is not something
+    // it will say again.
+    final sync = ref.read(moneySyncEngineProvider);
+    return MoneyState(pendingWrites: sync.pending, discarded: sync.discarded);
   }
 
   Future<void> load({bool refresh = false, bool allowCache = false}) async {
@@ -159,19 +180,33 @@ class MoneyController extends Notifier<MoneyState> {
         clearError: true,
         clearFeedError: true,
       );
-    } on Object {
+    } on Object catch (error) {
+      final unsynced = await local.isUnsynced;
       if (!ref.mounted || generation != _generation) return;
-      state = state.copyWith(isRefreshing: false);
+      state = state.copyWith(
+        isRefreshing: false,
+        // Unless nothing ever has. An empty ledger reads as "all settled up",
+        // which is not what a phone that has yet to hear from the server knows.
+        error: unsynced
+            ? describeNetworkFailure(error, whileDoing: 'loading your money')
+            : null,
+      );
     }
   }
 
-  /// Reads the balances and the head of the feed from this device.
+  static const _pageSize = 20;
+
+  /// Reads the balances and the feed from this device — as much of the feed as
+  /// is already on screen, so that a write landing in the background does not
+  /// fold it back up under somebody who has scrolled into last year.
   Future<void> _readLocal(int generation) async {
     final overview = await _repository.loadOverview();
     if (!ref.mounted || generation != _generation) return;
     state = state.copyWith(overview: overview);
 
-    final page = await _repository.loadExpenses();
+    final page = await _repository.loadExpenses(
+      limit: max(_pageSize, state.expenses.length),
+    );
     if (!ref.mounted || generation != _generation) return;
     state = state.copyWith(
       expenses: page.expenses,
@@ -199,6 +234,12 @@ class MoneyController extends Notifier<MoneyState> {
     try {
       final page = await _repository.loadExpenses(cursor: cursor);
       if (!ref.mounted) return;
+      if (state.nextCursor != cursor) {
+        // The feed was re-read underneath this request and now ends somewhere
+        // else. Adding this page to it could leave out a bill in between.
+        state = state.copyWith(isLoadingMore: false);
+        return;
+      }
       // Ids rather than a blind append: a refresh may have landed underneath
       // this request and already carry some of what came back.
       final seen = {for (final expense in state.expenses) expense.id};
@@ -225,28 +266,21 @@ class MoneyController extends Notifier<MoneyState> {
   /// the phone itself could not record it.
   Future<bool> saveExpense({String? id, required ExpenseWrite write}) =>
       _write('saving the expense', () async {
-        final expense = id == null
+        id == null
             ? await _repository.createExpense(write: write)
             : await _repository.updateExpense(id, write);
-        _applyExpenseLocally(expense);
       });
 
   Future<bool> deleteExpense(String id) =>
-      _write('deleting the expense', () async {
-        await _repository.deleteExpense(id);
-        if (!ref.mounted) return;
-        state = state.copyWith(
-          expenses: [
-            for (final expense in state.expenses)
-              if (expense.id != id) expense,
-          ],
-        );
-      });
+      _write('deleting the expense', () => _repository.deleteExpense(id));
 
   Future<bool> settleUp(SettlementWrite write) =>
       _write('recording the payback', () async {
         await _repository.createSettlement(write: write);
       });
+
+  Future<bool> deleteSettlement(String id) =>
+      _write('deleting the payback', () => _repository.deleteSettlement(id));
 
   Future<Person?> addPerson(PersonWrite write) async {
     Person? person;
@@ -317,9 +351,6 @@ class MoneyController extends Notifier<MoneyState> {
   Future<bool> _write(String doing, Future<void> Function() action) async {
     try {
       await action();
-      if (!ref.mounted) return true;
-      await _resync();
-      return true;
     } on Object catch (error) {
       if (ref.mounted) {
         state = state.copyWith(
@@ -328,28 +359,26 @@ class MoneyController extends Notifier<MoneyState> {
       }
       return false;
     }
+    // Recorded, whatever happens to the read that follows. Reporting a failure
+    // from here on would leave the sheet open, asking for it a second time.
+    if (ref.mounted) {
+      state = state.copyWith(clearError: true);
+      await _resync();
+    }
+    return true;
   }
 
-  /// Re-reads the overview from the device so the balances on screen include
-  /// the write that just landed. No network is involved: the write is already
-  /// in the tables the balances are summed from.
+  /// Re-reads the device so the balances and the feed on screen include the
+  /// write that just landed. No network is involved: the write is already in
+  /// the tables they are read from, and in its place among the other bills.
   Future<void> _resync() async {
-    final overview = await _repository.loadOverview();
-    if (!ref.mounted) return;
-    state = state.copyWith(overview: overview, clearError: true);
-  }
-
-  void _applyExpenseLocally(Expense expense) {
-    if (!ref.mounted) return;
-    final without = [
-      for (final item in state.expenses)
-        if (item.id != expense.id) item,
-    ];
-    state = state.copyWith(
-      expenses: [expense, ...without]..sort((left, right) {
-        final byDate = right.dateKey.compareTo(left.dateKey);
-        return byDate != 0 ? byDate : right.createdAt.compareTo(left.createdAt);
-      }),
-    );
+    try {
+      await _readLocal(_generation);
+    } on Object catch (error) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        error: describeNetworkFailure(error, whileDoing: 'loading your money'),
+      );
+    }
   }
 }

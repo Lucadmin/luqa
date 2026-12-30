@@ -19,6 +19,7 @@ class _HealthConnectTileState extends ConsumerState<HealthConnectTile> {
     // Permission can be revoked in Health Connect while the app is backgrounded,
     // so the status is read on open rather than cached across launches.
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       ref.read(healthSyncControllerProvider.notifier).refreshStatus();
     });
   }
@@ -71,7 +72,10 @@ class _HealthConnectTileState extends ConsumerState<HealthConnectTile> {
     );
   }
 
-  List<Widget> _actions(HealthSyncState state, HealthSyncController controller) {
+  List<Widget> _actions(
+    HealthSyncState state,
+    HealthSyncController controller,
+  ) {
     if (state.availability == HealthAvailability.unsupportedPlatform) {
       return const [];
     }
@@ -113,7 +117,7 @@ class _HealthConnectTileState extends ConsumerState<HealthConnectTile> {
       case null:
         return 'Checking availability…';
       case HealthAvailability.unsupportedPlatform:
-        return 'Android only. iOS will sync through Apple Health later.';
+        return 'Android only';
       case HealthAvailability.notInstalled:
         return 'Not installed. Health Connect carries Samsung Health sleep.';
       case HealthAvailability.updateRequired:

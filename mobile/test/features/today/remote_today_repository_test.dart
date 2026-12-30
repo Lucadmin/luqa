@@ -81,9 +81,7 @@ void main() {
     expect(patch.categoryId.isPresent, isTrue);
     expect(patch.categoryId.value, isNull);
   });
-
 }
-
 
 class FakeLuqaApi implements LuqaApi {
   DateTime? entriesFrom;

@@ -77,6 +77,16 @@ class LocalFirstTodayRepository implements TodayRepository {
     return store.window(from, to);
   }
 
+  /// The open timer, wherever it is. A window only holds the days around the
+  /// screen, and a timer goes on running while somebody looks at last month.
+  Future<TimeEntry?> runningEntry() async {
+    await queue.ready;
+    return store.runningEntry();
+  }
+
+  /// The id [id] goes by now, if the server renamed that category.
+  Future<String?> currentCategoryId(String? id) => store.resolveCategoryId(id);
+
   /// Catches up with the server. Not on the path between a tap and the screen.
   Future<void> pull() => sync.pull();
 
@@ -94,6 +104,17 @@ class LocalFirstTodayRepository implements TodayRepository {
   ) async {
     await queue.enqueue(mutation, sendNow: false);
     await apply();
+    // A drain that was already running may have sent this and heard back before
+    // the row was written. Nothing would ever clear the flag after that.
+    final waiting = queue.pending.any(
+      (queued) => queued.subjectId == mutation.subjectId,
+    );
+    if (!waiting) {
+      await store.settle(
+        mutation is CreateCategory ? 'timeline_category' : 'timeline_entry',
+        mutation.subjectId,
+      );
+    }
     unawaited(queue.sync());
   }
 
@@ -118,7 +139,10 @@ class LocalFirstTodayRepository implements TodayRepository {
     if (entry.end == null) {
       final running = await store.runningEntry();
       if (running != null && running.id != entry.id) {
-        await updateEntry(running, EntryPatch(end: entry.start));
+        await updateEntry(
+          running,
+          EntryPatch(end: running.endingAt(entry.start)),
+        );
       }
     }
 
@@ -142,7 +166,11 @@ class LocalFirstTodayRepository implements TodayRepository {
             end: patch.end,
             personIds: patch.personIds,
           );
-    final updated = applyPatch(entry, resolved).copyWith(pendingSync: true);
+    // The row on disk, not the one on screen: a category can have been renamed
+    // or another device's change pulled since the caller last painted, and
+    // writing the whole stale row back would undo both.
+    final current = await store.entryById(entry.id) ?? entry;
+    final updated = applyPatch(current, resolved).copyWith(pendingSync: true);
     await _write(
       UpdateEntry(entryId: entry.id, patch: resolved, queuedAt: _now()),
       () => store.putEntry(updated),

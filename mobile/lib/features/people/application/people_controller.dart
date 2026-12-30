@@ -1,15 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:luqa/core/network/network_failure.dart';
+import 'package:luqa/features/money/application/money_controller.dart';
+import 'package:luqa/features/money/application/money_sync_engine.dart';
+import 'package:luqa/features/people/application/people_clock.dart';
 import 'package:luqa/features/people/application/shared_time_provider.dart';
+import 'package:luqa/features/people/data/local_first_people_repository.dart';
 import 'package:luqa/features/people/data/people_providers.dart';
 import 'package:luqa/features/people/data/people_repository.dart';
 import 'package:luqa/features/people/domain/city_candidate.dart';
 import 'package:luqa/features/people/domain/people_math.dart';
 import 'package:luqa/features/people/domain/person.dart';
 
-/// "Now" as the People tab sees it, so a test can pin the day a birthday is
-/// counted down from.
-final peopleNowProvider = Provider<DateTime>((ref) => DateTime.now());
+export 'package:luqa/features/people/application/people_clock.dart';
 
 final peopleControllerProvider =
     NotifierProvider<PeopleController, PeopleState>(PeopleController.new);
@@ -20,6 +24,7 @@ class PeopleState {
     this.isLoading = true,
     this.isRefreshing = false,
     this.loaded = false,
+    this.renamed = const {},
     this.error,
   });
 
@@ -30,6 +35,10 @@ class PeopleState {
   /// True once a load has actually returned. Distinguishes "nobody yet" from
   /// "not asked yet", which are the same empty list and very different screens.
   final bool loaded;
+
+  /// Ids this device invented, and what the server turned out to call the same
+  /// person. A page opened on somebody just added is holding the invented one.
+  final Map<String, String> renamed;
 
   final String? error;
 
@@ -55,8 +64,9 @@ class PeopleState {
   ];
 
   Person? byId(String id) {
+    final current = renamed[id] ?? id;
     for (final person in people) {
-      if (person.id == id) return person;
+      if (person.id == current) return person;
     }
     return null;
   }
@@ -66,6 +76,7 @@ class PeopleState {
     bool? isLoading,
     bool? isRefreshing,
     bool? loaded,
+    Map<String, String>? renamed,
     String? error,
     bool clearError = false,
   }) => PeopleState(
@@ -73,18 +84,56 @@ class PeopleState {
     isLoading: isLoading ?? this.isLoading,
     isRefreshing: isRefreshing ?? this.isRefreshing,
     loaded: loaded ?? this.loaded,
+    renamed: renamed ?? this.renamed,
     error: clearError ? null : error ?? this.error,
   );
 }
 
 class PeopleController extends Notifier<PeopleState> {
+  late PeopleRepository _repository;
+
+  /// Which account's roster this is. A load started for the last one must not
+  /// finish into this one.
+  int _account = 0;
+
+  /// The newest read, so an older one that finishes later is ignored.
+  int _reads = 0;
+
+  /// Counts the changes made here, so a read that one overtook is done again
+  /// rather than putting the roster back to before it.
+  int _changes = 0;
+
   @override
   PeopleState build() {
+    _repository = ref.watch(peopleRepositoryProvider);
+    _account += 1;
+    _reads += 1;
+
+    // Local work is already on screen; this is about what came back. Once a
+    // round of the queue reaches the server its rows are canonical there — and
+    // somebody added here may have turned out to be somebody it already had.
+    ref.listen(moneySyncEngineProvider, (previous, next) {
+      if (previous != null && next.rounds > previous.rounds) {
+        unawaited(_catchUp());
+      }
+    });
+    // Money adds, renames and archives the same people. Weak, because having
+    // the roster open is no reason to go and load the money tab.
+    ref.listen(moneyControllerProvider, weak: true, (previous, next) {
+      if (_local != null && !identical(previous?.overview, next.overview)) {
+        unawaited(_readQuietly());
+      }
+    });
+
     Future.microtask(load);
     return const PeopleState();
   }
 
-  PeopleRepository get _repository => ref.read(peopleRepositoryProvider);
+  /// The device's own rows, when there is an account to keep them under.
+  LocalFirstPeopleRepository? get _local => switch (_repository) {
+    final LocalFirstPeopleRepository local => local,
+    _ => null,
+  };
 
   Future<void> load() => _fetch(refreshing: false);
 
@@ -92,22 +141,20 @@ class PeopleController extends Notifier<PeopleState> {
 
   Future<void> _fetch({required bool refreshing}) async {
     if (!ref.mounted) return;
+    final account = _account;
     state = state.copyWith(
       isLoading: !refreshing && !state.loaded,
       isRefreshing: refreshing,
       clearError: true,
     );
     try {
-      final people = await _repository.loadPeople();
-      if (!ref.mounted) return;
-      state = state.copyWith(
-        people: people,
-        isLoading: false,
-        isRefreshing: false,
-        loaded: true,
-      );
+      // Sending first means the pull below cannot be answered with a copy from
+      // before what was just done here.
+      if (refreshing) await _local?.send();
+      if (!ref.mounted || account != _account) return;
+      await _read();
     } on Object catch (error) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || account != _account) return;
       state = state.copyWith(
         isLoading: false,
         isRefreshing: false,
@@ -115,7 +162,71 @@ class PeopleController extends Notifier<PeopleState> {
         // wipe: the cached people are still the best answer available.
         error: describeNetworkFailure(error, whileDoing: 'loading your people'),
       );
+      return;
     }
+    if (!ref.mounted || account != _account) return;
+    await _catchUp();
+    if (!ref.mounted || account != _account) return;
+    state = state.copyWith(isRefreshing: false);
+  }
+
+  /// Pulls what changed elsewhere, and reads again to show it.
+  ///
+  /// Behind the screen, which is already right. Not reaching the server is not
+  /// something the owner has to be told: it only means nothing new arrived.
+  Future<void> _catchUp() async {
+    final local = _local;
+    if (local == null) return;
+    try {
+      await local.pull();
+    } on Object {
+      // Deliberately swallowed. The queue reports its own trouble.
+    }
+    await _readQuietly();
+  }
+
+  Future<void> _readQuietly() async {
+    try {
+      await _read();
+    } on Object {
+      // The roster on screen is still the best answer available.
+    }
+  }
+
+  /// Puts what the device now knows on screen.
+  Future<void> _read() async {
+    if (!ref.mounted) return;
+    final read = ++_reads;
+    while (true) {
+      final changes = _changes;
+      final people = await _repository.loadPeople();
+      if (!ref.mounted || read != _reads) return;
+      final renamed = await _renamedSince(people);
+      if (!ref.mounted || read != _reads) return;
+      if (changes != _changes) continue;
+      state = state.copyWith(
+        people: people,
+        renamed: renamed,
+        isLoading: false,
+        loaded: true,
+      );
+      return;
+    }
+  }
+
+  /// Follows anybody who has gone from [people] under the id on screen, but
+  /// only because the server knows them by another.
+  Future<Map<String, String>> _renamedSince(List<Person> people) async {
+    final local = _local;
+    if (local == null) return state.renamed;
+    final present = {for (final person in people) person.id};
+    final renamed = {...state.renamed};
+    for (final person in state.people) {
+      if (present.contains(person.id)) continue;
+      final now = await local.resolve(person.id);
+      if (now != person.id && present.contains(now)) renamed[person.id] = now;
+    }
+    return renamed;
   }
 
   Future<Person?> addPerson(PersonWrite write) async {
@@ -182,61 +293,74 @@ class PeopleController extends Notifier<PeopleState> {
         clearCloseness: closeness == null,
       );
 
+  Future<void> _lastLink = Future.value();
+
   /// Adds, changes, or removes one symmetric link.
   ///
   /// A link is stored on whichever endpoint already owns it. New links live on
   /// [firstPersonId], but the graph reads every list, so the choice has no
   /// visible direction and repeated edits never create a second edge.
+  ///
+  /// One at a time, because each write replaces somebody's whole list: a
+  /// second one built before the first had landed would leave the first out.
   Future<bool> setConnection({
     required String firstPersonId,
     required String secondPersonId,
     required Closeness? closeness,
-  }) async {
-    if (firstPersonId == secondPersonId) return false;
+  }) {
+    final result = _lastLink.then(
+      (_) => _link(firstPersonId, secondPersonId, closeness),
+    );
+    _lastLink = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
 
-    Person? owner;
-    String? relatedId;
-    for (final person in state.people) {
-      if (person.id == firstPersonId &&
-          person.connections.any(
-            (connection) => connection.personId == secondPersonId,
-          )) {
-        owner = person;
-        relatedId = secondPersonId;
-        break;
-      }
-      if (person.id == secondPersonId &&
-          person.connections.any(
-            (connection) => connection.personId == firstPersonId,
-          )) {
-        owner = person;
-        relatedId = firstPersonId;
-        break;
-      }
-    }
-    owner ??= state.byId(firstPersonId);
-    relatedId ??= secondPersonId;
-    if (owner == null || state.byId(relatedId) == null) return false;
+  Future<bool> _link(
+    String firstPersonId,
+    String secondPersonId,
+    Closeness? closeness,
+  ) async {
+    if (!ref.mounted) return false;
+    final first = state.byId(firstPersonId);
+    final second = state.byId(secondPersonId);
+    if (first == null || second == null || first.id == second.id) return false;
 
-    return updatePerson(
+    bool holds(Person person, Person other) =>
+        person.connections.any((link) => link.personId == other.id);
+    List<PersonConnection> without(Person person, Person other) => [
+      for (final link in person.connections)
+        if (link.personId != other.id) link,
+    ];
+
+    final (owner, other) = holds(second, first) && !holds(first, second)
+        ? (second, first)
+        : (first, second);
+
+    final saved = await updatePerson(
       id: owner.id,
       connections: [
-        for (final connection in owner.connections)
-          if (connection.personId != relatedId) connection,
+        ...without(owner, other),
         if (closeness != null)
-          PersonConnection(personId: relatedId, closeness: closeness),
+          PersonConnection(personId: other.id, closeness: closeness),
       ],
     );
+    // Two devices can each have stored it on their own side. The graph draws
+    // the stronger of the two, so leaving the far one alone meant a link could
+    // be neither removed nor weakened.
+    if (!saved || !holds(other, owner)) return saved;
+    return updatePerson(id: other.id, connections: without(other, owner));
   }
 
   Future<bool> deletePerson(String id) =>
       _write('removing the person', () async {
         await _repository.deletePerson(id);
         if (!ref.mounted) return;
+        _changes += 1;
+        final gone = state.byId(id)?.id;
         state = state.copyWith(
           people: [
             for (final person in state.people)
-              if (person.id != id) person,
+              if (person.id != gone) person,
           ],
         );
       });
@@ -363,9 +487,10 @@ class PeopleController extends Notifier<PeopleState> {
   Future<void> geocodePlaces({int maxRounds = 4}) async {
     for (var round = 0; round < maxRounds; round++) {
       final more = await _repository.geocodePendingPlaces();
-      if (!ref.mounted) return;
-      await _fetch(refreshing: true);
-      if (!more) return;
+      // Nothing the owner asked for, so nothing in the header says it is
+      // happening: the pins simply appear.
+      await _read();
+      if (!ref.mounted || !more) return;
     }
   }
 
@@ -373,6 +498,7 @@ class PeopleController extends Notifier<PeopleState> {
   /// flickers through an empty state to show a changed name.
   void _apply(Person person) {
     if (!ref.mounted) return;
+    _changes += 1;
     final existing = state.people.any((other) => other.id == person.id);
     state = state.copyWith(
       people: existing
@@ -399,14 +525,41 @@ class PeopleController extends Notifier<PeopleState> {
   }
 }
 
+/// Who the roster puts above itself: birthdays about to happen and people left
+/// too long, in one short list.
+///
+/// Birthdays lead because they expire, but they never take every row while
+/// somebody is overdue: a week with three birthdays must not be the week the
+/// person nobody has seen for a year drops off the screen.
+List<PeopleFocus> comingUp(
+  List<UpcomingBirthday> birthdays,
+  List<OverdueContact> overdue, {
+  int limit = 3,
+}) {
+  final celebrating = {for (final birthday in birthdays) birthday.person.id};
+  // One row per person: the birthday is the better reason to write to them.
+  final waiting = [
+    for (final contact in overdue)
+      if (!celebrating.contains(contact.person.id)) contact,
+  ];
+  final held = waiting.isEmpty
+      ? 0
+      : (limit - birthdays.length).clamp(1, waiting.length);
+  final leading = birthdays.take(limit - held).toList();
+  return [
+    for (final birthday in leading) BirthdayFocus(birthday),
+    for (final contact in waiting.take(limit - leading.length))
+      ReconnectFocus(contact),
+  ];
+}
+
 /// The screen's derived view of the roster, recomputed only when the people or
 /// the day actually change.
-final peopleFocusProvider = Provider<PeopleFocus>((ref) {
+final comingUpProvider = Provider<List<PeopleFocus>>((ref) {
   final people = ref.watch(peopleControllerProvider).listed;
-  return peopleFocus(
-    people,
-    ref.watch(peopleNowProvider),
-    lastSeen: ref.watch(lastSeenProvider),
+  return comingUp(
+    upcomingBirthdays(people, ref.watch(peopleNowProvider), within: 30),
+    ref.watch(overdueContactsProvider),
   );
 });
 

@@ -20,7 +20,7 @@ Future<void> _openInsights(
   required ThemeMode themeMode,
 }) async {
   await _openHabits(tester, themeMode: themeMode);
-  await tester.tap(find.text('Insights'));
+  await tester.tap(find.text('History'));
   await tester.pumpAndSettle();
 }
 
@@ -41,6 +41,25 @@ void main() {
     );
   });
 
+  testWidgets('Habits day with one ticked, light', (tester) async {
+    await _openHabits(tester, themeMode: ThemeMode.light);
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('habit-row-read')),
+        matching: find.byKey(const ValueKey('habit-control-read')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('habits-strip-all')));
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('habits_day_done_light.png'),
+    );
+  });
+
   testWidgets('Habit insights light', (tester) async {
     await _openInsights(tester, themeMode: ThemeMode.light);
     await expectLater(
@@ -49,13 +68,23 @@ void main() {
     );
   });
 
-  testWidgets('The habit editor, light', (tester) async {
-    await _openHabits(tester, themeMode: ThemeMode.light);
-    await tester.tap(find.byKey(const ValueKey('habits-new')));
-    await tester.pumpAndSettle();
+  testWidgets('Habit insights dark', (tester) async {
+    await _openInsights(tester, themeMode: ThemeMode.dark);
     await expectLater(
       find.byType(MaterialApp),
-      matchesGoldenFile('habit_editor_light.png'),
+      matchesGoldenFile('habits_insights_dark.png'),
     );
   });
+
+  for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+    testWidgets('The habit editor, ${mode.name}', (tester) async {
+      await _openHabits(tester, themeMode: mode);
+      await tester.tap(find.byKey(const ValueKey('habits-new')));
+      await tester.pumpAndSettle();
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('habit_editor_${mode.name}.png'),
+      );
+    });
+  }
 }

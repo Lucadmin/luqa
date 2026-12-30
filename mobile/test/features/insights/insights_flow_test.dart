@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:luqa/design_system/luqa_segments.dart';
 import 'package:luqa/features/insights/domain/insights_models.dart';
 import 'package:luqa/features/insights/presentation/widgets/rhythm_wall.dart';
 
@@ -11,8 +12,10 @@ Future<void> _openInsights(WidgetTester tester, {int historyDays = 40}) async {
   await tester.pumpAndSettle();
 }
 
-Finder _spanFinder(InsightsSpan span) =>
-    find.byKey(ValueKey('insights-span-${span.name}'));
+Finder _spanFinder(InsightsSpan span) => find.descendant(
+  of: find.byType(LuqaSegments<InsightsSpan>),
+  matching: find.text(span.label),
+);
 
 Future<void> _scrollTo(WidgetTester tester, Finder target) async {
   await tester.scrollUntilVisible(
@@ -38,7 +41,7 @@ void main() {
     expect(find.byKey(rhythmColumnKey(DateTime(2026, 8, 30))), findsOneWidget);
     expect(find.byKey(rhythmColumnKey(DateTime(2026, 8, 31))), findsNothing);
     // The comparison beside the total comes from the same read as the total.
-    expect(find.textContaining('against the previous week'), findsOneWidget);
+    expect(find.textContaining('than last week by now'), findsWidgets);
   });
 
   testWidgets('tapping a column moves the headline onto that day', (

@@ -29,23 +29,38 @@ String describeNetworkFailure(Object error, {required String whileDoing}) {
   }
 
   if (error is api.ApiException) {
+    // The server always says why in the body. Repeating only the status code
+    // throws away the one piece of information that identifies the problem.
+    final reason = _serverReason(error.message);
     // The generated client turns every transport failure — connection
     // refused, DNS, TLS — into a synthetic 400 with the real cause attached.
     // Left alone it reads as "the server rejected your request" when in fact
     // nothing ever reached a server. The inner exception is what tells them
     // apart: a real rejection never has one.
     if (error.innerException != null) {
-      return 'Cannot reach ${AppConfig.apiBaseUrl}. On a phone this usually '
-          'means "adb reverse tcp:3000 tcp:3000" needs running again.';
+      // Reached and answered, but not in a shape this build can read.
+      if (error.code >= 500) {
+        return 'The server answered $whileDoing in a way this version of Luqa '
+            'does not understand.';
+      }
+      // Only a development build talking to the Mac beside it can be fixed
+      // with a port forward. To anyone else that advice is noise.
+      final isLocal = const {
+        'localhost',
+        '127.0.0.1',
+      }.contains(Uri.tryParse(AppConfig.apiBaseUrl)?.host);
+      return isLocal
+          ? 'Cannot reach ${AppConfig.apiBaseUrl}. On a phone this usually '
+                'means "adb reverse tcp:3000 tcp:3000" needs running again.'
+          : 'Cannot reach ${AppConfig.apiBaseUrl}. Check your connection.';
     }
 
-    if (error.code == 404) {
+    // The API's own 404 is about a row and says so. Only a bare one means the
+    // route itself is missing.
+    if (error.code == 404 && reason == null) {
       return 'The server has no route for this yet ($whileDoing). '
           'It may be running an older build.';
     }
-    // The server always says why in the body. Repeating only the status code
-    // throws away the one piece of information that identifies the problem.
-    final reason = _serverReason(error.message);
     if (error.code >= 500) {
       return 'The server errored while $whileDoing (${error.code})'
           '${reason == null ? '' : ': $reason'}.';

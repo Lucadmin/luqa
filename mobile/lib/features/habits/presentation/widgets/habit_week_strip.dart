@@ -1,16 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:luqa/design_system/luqa_section_header.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/habits/domain/habit.dart';
 import 'package:luqa/features/habits/domain/habit_day.dart';
 import 'package:luqa/features/habits/domain/habit_schedule.dart';
+import 'package:luqa/features/today/presentation/today_formatters.dart';
 
-/// The week around the selected day, with how each day went.
+/// The selected day, the week around it, and how much of each day was done.
 ///
-/// The dots are the point: a week you can read at a glance is what turns a
-/// list of today's habits into a sense of how the week is going, without a
-/// chart or a second screen.
+/// One small bar a day is the point: a week you can read at a glance is what
+/// turns a list of today's habits into a sense of how the week is going,
+/// without a chart or a second screen.
 class HabitWeekStrip extends StatelessWidget {
   const HabitWeekStrip({
+    required this.label,
     required this.selectedDate,
     required this.todayDate,
     required this.habits,
@@ -21,6 +24,8 @@ class HabitWeekStrip extends StatelessWidget {
     super.key,
   });
 
+  /// What the selected day is called.
+  final String label;
   final String selectedDate;
   final String todayDate;
   final List<Habit> habits;
@@ -39,60 +44,62 @@ class HabitWeekStrip extends StatelessWidget {
         DateTime(start.year, start.month, start.day + offset),
     ];
 
-    return Row(
+    return Column(
       children: [
-        _WeekArrow(
-          icon: Icons.chevron_left_rounded,
-          tooltip: 'Previous week',
-          onPressed: () => onShiftWeek(-7),
-        ),
-        for (final date in days)
-          Expanded(
-            child: _DayCell(
-              date: date,
-              letter: _letters[weekdayIndex(date)],
-              selected: dateKeyOf(date) == selectedDate,
-              isToday: dateKeyOf(date) == todayDate,
-              marks: _marksFor(dateKeyOf(date)),
-              onTap: () => onSelect(dateKeyOf(date)),
-            ),
+        // The arrows sit above the days rather than beside them, which leaves
+        // the seven of them the whole width to be tapped in.
+        Padding(
+          padding: const EdgeInsets.only(
+            left: LuqaSpacing.lg,
+            right: LuqaSpacing.xs,
           ),
-        _WeekArrow(
-          icon: Icons.chevron_right_rounded,
-          tooltip: 'Next week',
-          onPressed: () => onShiftWeek(7),
+          child: Row(
+            children: [
+              Expanded(child: LuqaSectionHeader(label)),
+              IconButton(
+                tooltip: 'Previous week',
+                onPressed: () => onShiftWeek(-7),
+                icon: const Icon(Icons.chevron_left_rounded),
+              ),
+              IconButton(
+                tooltip: 'Next week',
+                onPressed: () => onShiftWeek(7),
+                icon: const Icon(Icons.chevron_right_rounded),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: LuqaSpacing.sm),
+          child: Row(
+            children: [for (final date in days) Expanded(child: _cell(date))],
+          ),
         ),
       ],
     );
   }
 
-  /// One mark per habit due that day, filled once its goal was met.
-  ///
-  /// Resolved in one pass over all the habits rather than one per habit: which
-  /// days a rolling interval is due on depends on the days around it, so this
-  /// is the same work the day list does and there is no cheaper shortcut.
-  ///
-  /// Capped at four: past that the dots stop being countable and start being
-  /// texture, and the day cell has to stay a comfortable target.
-  List<_Mark> _marksFor(String dateKey) {
+  Widget _cell(DateTime date) {
+    final key = dateKeyOf(date);
+    // Resolved over all the habits at once: which days a rolling interval is
+    // due on depends on the days around it.
     final due = resolveHabitDay(
       habits: habits,
-      dateKey: dateKey,
+      dateKey: key,
       facts: facts,
       weekStartsOn: weekStartsOn,
     );
-    return [
-      for (final day in due.take(4))
-        _Mark(color: Color(day.habit.colorValue), done: day.done),
-    ];
+    return _DayCell(
+      date: date,
+      letter: _letters[weekdayIndex(date)],
+      selected: key == selectedDate,
+      isToday: key == todayDate,
+      isFuture: key.compareTo(todayDate) > 0,
+      done: due.where((day) => day.done).length,
+      due: due.length,
+      onTap: () => onSelect(key),
+    );
   }
-}
-
-class _Mark {
-  const _Mark({required this.color, required this.done});
-
-  final Color color;
-  final bool done;
 }
 
 class _DayCell extends StatelessWidget {
@@ -101,7 +108,9 @@ class _DayCell extends StatelessWidget {
     required this.letter,
     required this.selected,
     required this.isToday,
-    required this.marks,
+    required this.isFuture,
+    required this.done,
+    required this.due,
     required this.onTap,
   });
 
@@ -109,27 +118,45 @@ class _DayCell extends StatelessWidget {
   final String letter;
   final bool selected;
   final bool isToday;
-  final List<_Mark> marks;
+  final bool isFuture;
+  final int done;
+  final int due;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final palette = LuqaPalette.of(context);
+    final circle = MediaQuery.textScalerOf(context).scale(28);
 
     return Semantics(
       button: true,
       selected: selected,
-      label: '${date.day}, ${marks.where((m) => m.done).length} '
-          'of ${marks.length} done',
+      label: [
+        fullDate(date),
+        if (isToday) 'today',
+        if (due == 0)
+          'nothing due'
+        else if (isFuture)
+          '$due planned'
+        else
+          '$done of $due done',
+      ].join(', '),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(LuqaRadii.control),
         child: ExcludeSemantics(
           child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 1),
             padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.sm),
             decoration: BoxDecoration(
               color: selected ? palette.raised : Colors.transparent,
+              border: Border.all(
+                color: selected
+                    ? theme.colorScheme.onSurface
+                    : Colors.transparent,
+                width: 1.5,
+              ),
               borderRadius: BorderRadius.circular(LuqaRadii.control),
             ),
             child: Column(
@@ -138,14 +165,13 @@ class _DayCell extends StatelessWidget {
                 Text(
                   letter,
                   style: theme.textTheme.labelMedium?.copyWith(
-                    fontSize: 10,
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(height: LuqaSpacing.xs),
                 Container(
-                  width: 28,
-                  height: 28,
+                  width: circle,
+                  height: circle,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: isToday
@@ -153,40 +179,28 @@ class _DayCell extends StatelessWidget {
                         : Colors.transparent,
                     shape: BoxShape.circle,
                   ),
-                  child: Text(
-                    '${date.day}',
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: isToday
-                          ? theme.colorScheme.onPrimary
-                          : theme.colorScheme.onSurface,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '${date.day}',
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: isToday
+                            ? theme.colorScheme.onPrimary
+                            : theme.colorScheme.onSurface,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
                 ),
-                const SizedBox(height: LuqaSpacing.xs),
+                const SizedBox(height: LuqaSpacing.sm),
+                // A day still to come has nothing to have missed, so it
+                // carries no empty bar.
                 SizedBox(
-                  height: 5,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      for (final mark in marks)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 1),
-                          child: Container(
-                            width: 4,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: mark.done
-                                  ? mark.color
-                                  // Due and not done reads as an outline, not
-                                  // as a second colour to decode.
-                                  : palette.border,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+                  width: 24,
+                  height: 8,
+                  child: due == 0 || isFuture
+                      ? null
+                      : DayProgressBar(fraction: done / due),
                 ),
               ],
             ),
@@ -197,25 +211,26 @@ class _DayCell extends StatelessWidget {
   }
 }
 
-class _WeekArrow extends StatelessWidget {
-  const _WeekArrow({
-    required this.icon,
-    required this.tooltip,
-    required this.onPressed,
-  });
+/// Empty, part full or full, told apart by shape rather than by colour.
+class DayProgressBar extends StatelessWidget {
+  const DayProgressBar({required this.fraction, super.key});
 
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onPressed;
+  final double fraction;
 
   @override
-  Widget build(BuildContext context) => SizedBox.square(
-    dimension: 40,
-    child: IconButton(
-      tooltip: tooltip,
-      onPressed: onPressed,
-      padding: EdgeInsets.zero,
-      icon: Icon(icon, size: 20),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border.all(color: theme.colorScheme.onSurfaceVariant),
+        borderRadius: BorderRadius.circular(LuqaRadii.indicator),
+      ),
+      child: FractionallySizedBox(
+        alignment: Alignment.centerLeft,
+        widthFactor: fraction.clamp(0, 1).toDouble(),
+        heightFactor: 1,
+        child: ColoredBox(color: theme.colorScheme.onSurface),
+      ),
+    );
+  }
 }

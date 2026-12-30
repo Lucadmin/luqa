@@ -5,6 +5,17 @@ import 'package:luqa/features/gym/domain/gym_models.dart';
 import '../../helpers/fake_gym_repository.dart';
 import '../../helpers/pump_luqa.dart';
 
+/// The library is behind "All" on the tab's list of recent exercises.
+Future<void> _openLibrary(WidgetTester tester) async {
+  await tester.tap(
+    find.descendant(
+      of: find.byKey(const ValueKey('recent-exercises')),
+      matching: find.text('All'),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('keeps same-gym history visible and autosaves entered sets', (
     tester,
@@ -111,18 +122,13 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.fitness_center_outlined));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Exercises'));
-    await tester.pumpAndSettle();
+    await _openLibrary(tester);
 
-    await tester.tap(
-      find.byKey(const ValueKey('exercise-menu-lat-puldown')),
-    );
+    await tester.tap(find.byKey(const ValueKey('exercise-menu-lat-puldown')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Merge into another…'));
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.byKey(const ValueKey('merge-target-lat-pulldown')),
-    );
+    await tester.tap(find.byKey(const ValueKey('merge-target-lat-pulldown')));
     await tester.pumpAndSettle();
 
     expect(find.text('Merge exercises?'), findsOneWidget);
@@ -140,8 +146,7 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.fitness_center_outlined));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Exercises'));
-    await tester.pumpAndSettle();
+    await _openLibrary(tester);
 
     await tester.tap(find.byKey(const ValueKey('exercise-menu-lat-pulldown')));
     await tester.pumpAndSettle();
@@ -153,7 +158,7 @@ void main() {
       'Latzug',
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('confirm-exercise-rename')));
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
     await tester.pumpAndSettle();
 
     expect(gym.overview.exerciseById('lat-pulldown')!.name, 'Latzug');
@@ -182,8 +187,7 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.fitness_center_outlined));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Exercises'));
-    await tester.pumpAndSettle();
+    await _openLibrary(tester);
 
     // Searching hides the exercise being clashed with. A name is taken
     // whether or not the current search happens to show it.
@@ -203,12 +207,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(
-      find.textContaining('already uses that name'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('already uses that name'), findsOneWidget);
     final save = tester.widget<FilledButton>(
-      find.byKey(const ValueKey('confirm-exercise-rename')),
+      find.widgetWithText(FilledButton, 'Save'),
     );
     expect(save.onPressed, isNull);
     expect(gym.overview.exerciseById('row')!.name, 'Seated row');
@@ -234,8 +235,7 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.fitness_center_outlined));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Exercises'));
-    await tester.pumpAndSettle();
+    await _openLibrary(tester);
 
     await tester.tap(find.byKey(const ValueKey('exercise-menu-curls')));
     await tester.pumpAndSettle();
@@ -259,8 +259,7 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.fitness_center_outlined));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Exercises'));
-    await tester.pumpAndSettle();
+    await _openLibrary(tester);
 
     await tester.tap(find.byKey(const ValueKey('exercise-menu-lat-pulldown')));
     await tester.pumpAndSettle();

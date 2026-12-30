@@ -76,18 +76,21 @@ void main() {
   });
 
   group('percent split', () {
-    test('a stated percentage means exactly that, and the user takes the rest', () {
-      final split = computeSplit(
-        amountCents: 10000,
-        mode: SplitMode.percent,
-        participants: const [
-          SplitParticipant(personId: 'mira', percentBp: 4000),
-        ],
-      );
-      expect(split.amountFor('mira'), 4000);
-      expect(split.myShareCents, 6000);
-      expect(split.overAssigned, isFalse);
-    });
+    test(
+      'a stated percentage means exactly that, and the user takes the rest',
+      () {
+        final split = computeSplit(
+          amountCents: 10000,
+          mode: SplitMode.percent,
+          participants: const [
+            SplitParticipant(personId: 'mira', percentBp: 4000),
+          ],
+        );
+        expect(split.amountFor('mira'), 4000);
+        expect(split.myShareCents, 6000);
+        expect(split.overAssigned, isFalse);
+      },
+    );
 
     test('over a hundred percent is reported rather than silently clamped', () {
       final split = computeSplit(
@@ -148,9 +151,7 @@ void main() {
       final split = computeSplit(
         amountCents: 3000,
         mode: SplitMode.equal,
-        participants: const [
-          SplitParticipant(personId: 'sara', gifted: true),
-        ],
+        participants: const [SplitParticipant(personId: 'sara', gifted: true)],
       );
       expect(split.amountFor('sara'), 1500);
       expect(split.shares.single.gifted, isTrue);
@@ -186,38 +187,41 @@ void main() {
       expect(defaults.participants, hasLength(2));
     });
 
-    test('somebody with a usual cut takes it, the rest divide what is left', () {
-      final defaults = defaultSplitFor(const [
-        Person(
-          id: 'flatmate',
-          name: 'Ines',
-          colorValue: 0,
-          emoji: null,
-          defaultPercent: 30,
-          order: 0,
-          archived: false,
-        ),
-        Person(
-          id: 'jonas',
-          name: 'Jonas',
-          colorValue: 0,
-          emoji: null,
-          defaultPercent: null,
-          order: 1,
-          archived: false,
-        ),
-      ]);
-      expect(defaults.mode, SplitMode.percent);
-      final ines = defaults.participants.firstWhere(
-        (p) => p.personId == 'flatmate',
-      );
-      final jonas = defaults.participants.firstWhere(
-        (p) => p.personId == 'jonas',
-      );
-      expect(ines.percentBp, 3000);
-      // 70% left over, shared between Jonas and the user.
-      expect(jonas.percentBp, 3500);
-    });
+    test(
+      'somebody with a usual cut takes it, the rest divide what is left',
+      () {
+        final defaults = defaultSplitFor(const [
+          Person(
+            id: 'flatmate',
+            name: 'Ines',
+            colorValue: 0,
+            emoji: null,
+            defaultPercent: 30,
+            order: 0,
+            archived: false,
+          ),
+          Person(
+            id: 'jonas',
+            name: 'Jonas',
+            colorValue: 0,
+            emoji: null,
+            defaultPercent: null,
+            order: 1,
+            archived: false,
+          ),
+        ]);
+        expect(defaults.mode, SplitMode.percent);
+        final ines = defaults.participants.firstWhere(
+          (p) => p.personId == 'flatmate',
+        );
+        final jonas = defaults.participants.firstWhere(
+          (p) => p.personId == 'jonas',
+        );
+        expect(ines.percentBp, 3000);
+        // 70% left over, shared between Jonas and the user.
+        expect(jonas.percentBp, 3500);
+      },
+    );
 
     test('a sibling always covered at 0% leaves the bill with the user', () {
       final defaults = defaultSplitFor(const [
@@ -240,5 +244,18 @@ void main() {
       expect(split.amountFor('sara'), 0);
       expect(split.myShareCents, 4000);
     });
+  });
+
+  test('one person cannot carry more than the whole bill', () {
+    // The server refuses the figure outright; reading it as 100% would save a
+    // split nobody typed.
+    final result = computeSplit(
+      amountCents: 1000,
+      mode: SplitMode.percent,
+      participants: const [
+        SplitParticipant(personId: 'mira', percentBp: 15000),
+      ],
+    );
+    expect(result.overAssigned, isTrue);
   });
 }

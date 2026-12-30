@@ -27,6 +27,10 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
     with WidgetsBindingObserver {
   bool _showExerciseNotes = false;
 
+  /// The set that "Add set" has asked for and that is not on screen yet.
+  int? _newSet;
+  final _scroll = ScrollController();
+
   WorkoutController get _controller =>
       ref.read(workoutControllerProvider(widget.sessionId).notifier);
 
@@ -34,11 +38,17 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // After the first frame: the controller may already exist, and changing
+    // its state while the tree is being built is not allowed.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_controller.reopen());
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -54,6 +64,20 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
         unawaited(_controller.flush());
     }
   }
+
+  void _addSet() {
+    setState(() => _newSet = _setCount);
+    _controller.addSet();
+    // Only for the frame it appears in. Kept, it would pull the keyboard up
+    // again when this exercise is next returned to.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _newSet = null);
+  }
+
+  int? get _setCount => ref
+      .read(workoutControllerProvider(widget.sessionId))
+      .activeExercise
+      ?.sets
+      .length;
 
   Future<void> _pickGym(WorkoutState state) async {
     final overview = state.overview;
@@ -100,7 +124,7 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
         content: Text(
           logged == 0
               ? 'Nothing has been logged in it yet.'
-              : 'Its $logged ${logged == 1 ? 'exercise' : 'exercises'} and '
+              : 'Its ${gymExerciseCount(logged)} and '
                     'every set in them go with it. Your exercise list is not '
                     'touched. This cannot be undone.',
         ),
@@ -125,6 +149,7 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
         .deleteSession(widget.sessionId);
     if (!mounted) return;
     if (!deleted) {
+      _controller.keep();
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
@@ -167,8 +192,16 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
   Widget build(BuildContext context) {
     final provider = workoutControllerProvider(widget.sessionId);
     final state = ref.watch(provider);
+    final theme = Theme.of(context);
 
     ref.listen(provider, (previous, next) {
+      // Another exercise starts at its name, not wherever the list that led
+      // to it had been scrolled to.
+      if (previous != null &&
+          previous.activeExerciseIndex != next.activeExerciseIndex &&
+          _scroll.hasClients) {
+        _scroll.jumpTo(0);
+      }
       final error = next.saveError;
       if (error == null || error == previous?.saveError) return;
       ScaffoldMessenger.of(context)
@@ -184,6 +217,41 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
         );
     });
 
+    final ready =
+        !state.isLoading && state.loadError == null && state.draft != null;
+    Widget focused({required double inset, required bool withQueue}) =>
+        ListView(
+          controller: _scroll,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: EdgeInsets.fromLTRB(
+            inset,
+            LuqaSpacing.md,
+            inset,
+            LuqaSpacing.xl,
+          ),
+          children: [
+            ..._focusedExerciseChildren(
+              context,
+              state: state,
+              showExerciseNotes: _showExerciseNotes,
+              newSet: _newSet,
+              onAddSet: _addSet,
+              onShowNotes: () => setState(() => _showExerciseNotes = true),
+              onOpenHistory: () => _openHistory(state),
+              controller: _controller,
+            ),
+            if (withQueue && state.activeExercise != null) ...[
+              const SizedBox(height: LuqaSpacing.xl),
+              const Divider(),
+              _ExerciseQueue(
+                state: state,
+                controller: _controller,
+                onAdd: () => _addExercise(state),
+              ),
+            ],
+          ],
+        );
+
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) return;
@@ -193,18 +261,31 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
       },
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Workout'),
+          titleSpacing: 0,
+          toolbarHeight: 64,
+          title: ready
+              ? _WorkoutContext(state: state, onPickGym: () => _pickGym(state))
+              : const Text('Workout'),
           actions: [
+            if (state.saveError != null)
+              IconButton(
+                tooltip: 'Retry save',
+                onPressed: _controller.retrySave,
+                color: theme.colorScheme.error,
+                icon: const Icon(Icons.refresh_rounded),
+              ),
             if (state.draft case final draft?)
               draft.isFinished
                   ? TextButton(
                       key: const ValueKey('resume-workout'),
                       onPressed: () => unawaited(_resumeWorkout()),
+                      style: _inkButton(context),
                       child: const Text('Resume'),
                     )
                   : TextButton(
                       key: const ValueKey('finish-workout'),
                       onPressed: () => unawaited(_finishWorkout()),
+                      style: _inkButton(context),
                       child: const Text('Finish'),
                     ),
             PopupMenuButton<String>(
@@ -238,18 +319,13 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
         ),
         body: state.isLoading
             ? const _WorkoutSkeleton()
-            : state.loadError != null || state.draft == null
+            : !ready
             ? _WorkoutLoadError(
                 message: state.loadError ?? 'Workout not found.',
                 onRetry: _controller.load,
               )
             : Column(
                 children: [
-                  _WorkoutContextRow(
-                    state: state,
-                    onPickGym: () => _pickGym(state),
-                    onRetry: _controller.retrySave,
-                  ),
                   const Divider(),
                   Expanded(
                     child: LayoutBuilder(
@@ -258,13 +334,9 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
                             constraints.maxWidth >= 720 &&
                             state.draft!.exercises.length > 1;
                         if (!expanded) {
-                          return _PhoneWorkoutBody(
-                            state: state,
-                            showExerciseNotes: _showExerciseNotes,
-                            onShowNotes: () =>
-                                setState(() => _showExerciseNotes = true),
-                            onOpenHistory: () => _openHistory(state),
-                            controller: _controller,
+                          return focused(
+                            inset: LuqaSpacing.lg,
+                            withQueue: true,
                           );
                         }
                         return Row(
@@ -272,22 +344,21 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
                           children: [
                             Expanded(
                               flex: 3,
-                              child: _FocusedExerciseScroll(
-                                state: state,
-                                showExerciseNotes: _showExerciseNotes,
-                                onShowNotes: () =>
-                                    setState(() => _showExerciseNotes = true),
-                                onOpenHistory: () => _openHistory(state),
-                                controller: _controller,
+                              child: focused(
+                                inset: LuqaSpacing.xl,
+                                withQueue: false,
                               ),
                             ),
                             const VerticalDivider(),
                             SizedBox(
                               width: 300,
-                              child: _ExerciseQueue(
-                                state: state,
-                                controller: _controller,
-                                embedded: false,
+                              child: SingleChildScrollView(
+                                padding: const EdgeInsets.all(LuqaSpacing.lg),
+                                child: _ExerciseQueue(
+                                  state: state,
+                                  controller: _controller,
+                                  onAdd: () => _addExercise(state),
+                                ),
                               ),
                             ),
                           ],
@@ -295,23 +366,26 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
                       },
                     ),
                   ),
-                  SafeArea(
-                    top: false,
-                    minimum: const EdgeInsets.fromLTRB(
-                      LuqaSpacing.lg,
-                      LuqaSpacing.sm,
-                      LuqaSpacing.lg,
-                      LuqaSpacing.sm,
-                    ),
-                    child: SizedBox(
-                      width: double.infinity,
-                      height: 48,
-                      child: FilledButton(
-                        onPressed: () => _addExercise(state),
-                        child: const Text('Add exercise'),
+                  // Only an empty workout has one thing to do. After that,
+                  // adding is a row in the list and nothing floats over the
+                  // fields.
+                  if (state.activeExercise == null)
+                    SafeArea(
+                      top: false,
+                      minimum: const EdgeInsets.fromLTRB(
+                        LuqaSpacing.lg,
+                        LuqaSpacing.sm,
+                        LuqaSpacing.lg,
+                        LuqaSpacing.sm,
+                      ),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: () => _addExercise(state),
+                          child: const Text('Add exercise'),
+                        ),
                       ),
                     ),
-                  ),
                 ],
               ),
       ),
@@ -319,16 +393,18 @@ class _WorkoutScreenState extends ConsumerState<WorkoutScreen>
   }
 }
 
-class _WorkoutContextRow extends StatelessWidget {
-  const _WorkoutContextRow({
-    required this.state,
-    required this.onPickGym,
-    required this.onRetry,
-  });
+/// A text button that is not asking to be looked at. Purple is for state.
+ButtonStyle _inkButton(BuildContext context) => TextButton.styleFrom(
+  foregroundColor: Theme.of(context).colorScheme.onSurface,
+);
+
+/// Where this workout is and whether it is safe, in the bar it shares with
+/// the way out.
+class _WorkoutContext extends StatelessWidget {
+  const _WorkoutContext({required this.state, required this.onPickGym});
 
   final WorkoutState state;
   final VoidCallback onPickGym;
-  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -347,54 +423,49 @@ class _WorkoutContextRow extends StatelessWidget {
         : endedAt != null
         ? 'Finished ${gymTimeLabel(context, endedAt)}'
         : 'Saved';
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: LuqaSpacing.lg),
-      child: SizedBox(
-        height: 52,
-        child: Row(
+    return InkWell(
+      onTap: onPickGym,
+      borderRadius: BorderRadius.circular(LuqaRadii.compact),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 56),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
-              child: InkWell(
-                onTap: onPickGym,
-                borderRadius: BorderRadius.circular(LuqaRadii.compact),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 14,
-                      height: 14,
-                      decoration: BoxDecoration(
-                        color: location == null
-                            ? theme.colorScheme.outline
-                            : Color(location.colorValue),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: LuqaSpacing.sm),
-                    Flexible(
-                      child: Text(
-                        location?.name ?? 'Choose gym',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyLarge?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: LuqaSpacing.xs),
-                    const Icon(Icons.expand_more_rounded, size: 20),
-                  ],
+            Row(
+              children: [
+                Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    color: location == null
+                        ? theme.colorScheme.outline
+                        : Color(location.colorValue),
+                    shape: BoxShape.circle,
+                  ),
                 ),
-              ),
+                const SizedBox(width: LuqaSpacing.sm),
+                Flexible(
+                  child: Text(
+                    location?.name ?? 'Choose gym',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyLarge?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const Icon(Icons.expand_more_rounded, size: 20),
+              ],
             ),
-            TextButton(
-              onPressed: state.saveError == null ? null : onRetry,
-              child: Text(
-                status,
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: state.saveError == null
-                      ? theme.colorScheme.onSurfaceVariant
-                      : theme.colorScheme.error,
-                ),
+            Text(
+              status,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: state.saveError == null
+                    ? theme.colorScheme.onSurfaceVariant
+                    : theme.colorScheme.error,
               ),
             ),
           ],
@@ -404,110 +475,22 @@ class _WorkoutContextRow extends StatelessWidget {
   }
 }
 
-class _PhoneWorkoutBody extends StatelessWidget {
-  const _PhoneWorkoutBody({
-    required this.state,
-    required this.showExerciseNotes,
-    required this.onShowNotes,
-    required this.onOpenHistory,
-    required this.controller,
-  });
-
-  final WorkoutState state;
-  final bool showExerciseNotes;
-  final VoidCallback onShowNotes;
-  final VoidCallback onOpenHistory;
-  final WorkoutController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: const EdgeInsets.fromLTRB(
-        LuqaSpacing.lg,
-        LuqaSpacing.xxl,
-        LuqaSpacing.lg,
-        LuqaSpacing.xl,
-      ),
-      children: [
-        ..._focusedExerciseChildren(
-          context,
-          state: state,
-          showExerciseNotes: showExerciseNotes,
-          onShowNotes: onShowNotes,
-          onOpenHistory: onOpenHistory,
-          controller: controller,
-        ),
-        if (state.draft!.exercises.length > 1) ...[
-          const SizedBox(height: LuqaSpacing.section),
-          const Divider(),
-          _ExerciseQueue(state: state, controller: controller, embedded: true),
-        ],
-      ],
-    );
-  }
-}
-
-class _FocusedExerciseScroll extends StatelessWidget {
-  const _FocusedExerciseScroll({
-    required this.state,
-    required this.showExerciseNotes,
-    required this.onShowNotes,
-    required this.onOpenHistory,
-    required this.controller,
-  });
-
-  final WorkoutState state;
-  final bool showExerciseNotes;
-  final VoidCallback onShowNotes;
-  final VoidCallback onOpenHistory;
-  final WorkoutController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: const EdgeInsets.fromLTRB(
-        LuqaSpacing.xl,
-        LuqaSpacing.xxl,
-        LuqaSpacing.xl,
-        LuqaSpacing.xl,
-      ),
-      children: _focusedExerciseChildren(
-        context,
-        state: state,
-        showExerciseNotes: showExerciseNotes,
-        onShowNotes: onShowNotes,
-        onOpenHistory: onOpenHistory,
-        controller: controller,
-      ),
-    );
-  }
-}
-
 List<Widget> _focusedExerciseChildren(
   BuildContext context, {
   required WorkoutState state,
   required bool showExerciseNotes,
+  required int? newSet,
+  required VoidCallback onAddSet,
   required VoidCallback onShowNotes,
   required VoidCallback onOpenHistory,
   required WorkoutController controller,
 }) {
+  final theme = Theme.of(context);
   final exercise = state.activeExercise;
   if (exercise == null) {
     return [
-      const SizedBox(height: LuqaSpacing.section),
-      Text(
-        'Ready when you are',
-        style: Theme.of(context).textTheme.headlineLarge,
-      ),
-      const SizedBox(height: LuqaSpacing.md),
-      Text(
-        'Add whatever exercise you choose next. Nothing else is required.',
-        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
-        ),
-      ),
+      const SizedBox(height: LuqaSpacing.xl),
+      Text('No exercises yet', style: theme.textTheme.headlineLarge),
     ];
   }
 
@@ -520,208 +503,221 @@ List<Widget> _focusedExerciseChildren(
       state.overview?.recentReferences.any(
             (reference) =>
                 reference.exerciseId == exercise.exerciseId &&
+                reference.sessionId != state.sessionId &&
                 reference.locationId != state.draft?.locationId,
           ) ==
           true;
+  final label = theme.textTheme.labelMedium?.copyWith(
+    color: theme.colorScheme.onSurfaceVariant,
+  );
 
   return [
     Text(
       exercise.name,
       maxLines: 2,
       overflow: TextOverflow.ellipsis,
-      style: Theme.of(context).textTheme.headlineLarge,
+      style: theme.textTheme.headlineLarge,
     ),
-    const SizedBox(height: LuqaSpacing.xl),
-    if (state.isLoadingHistory)
-      const SizedBox(
-        height: 72,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: SizedBox.square(
-            dimension: 18,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
-        ),
-      )
-    else
-      ProgressSparkline(points: state.activeHistory?.points ?? const []),
-    const SizedBox(height: LuqaSpacing.md),
-    Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: Text(
-            summary.isNotEmpty
-                ? 'Last time · $summary'
-                : hasOtherGymHistory
-                ? 'No history at this gym · available elsewhere'
-                : 'No history at this gym',
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ),
-        if (exercise.exerciseId != null)
-          TextButton(onPressed: onOpenHistory, child: const Text('History')),
-      ],
-    ),
-    const SizedBox(height: LuqaSpacing.xl),
-    Padding(
-      padding: const EdgeInsets.only(left: 32, right: 48),
+    // The height is there before the history is, so the fields below do not
+    // move under a thumb when it arrives.
+    ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
       child: Row(
         children: [
           Expanded(
             child: Text(
-              'kg',
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              state.isLoadingHistory
+                  ? ''
+                  : summary.isNotEmpty
+                  ? 'Last time · $summary'
+                  : hasOtherGymHistory
+                  ? 'No history at this gym · available elsewhere'
+                  : 'No history at this gym',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ),
-          const SizedBox(width: LuqaSpacing.sm),
-          Expanded(
-            child: Text(
-              'reps',
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+          if (exercise.exerciseId != null)
+            // Pulled out by its own padding, so the word ends where the
+            // table does.
+            Transform.translate(
+              offset: const Offset(LuqaSpacing.md, 0),
+              child: TextButton(
+                onPressed: onOpenHistory,
+                style: _inkButton(context),
+                child: const Text('History'),
               ),
             ),
-          ),
         ],
       ),
     ),
     const SizedBox(height: LuqaSpacing.xs),
+    WorkoutSetColumns(
+      set: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Text('set', style: label),
+      ),
+      weight: Text('kg', textAlign: TextAlign.center, style: label),
+      reps: Text('reps', textAlign: TextAlign.center, style: label),
+    ),
+    const SizedBox(height: LuqaSpacing.xs),
+    // "Next" on the keyboard walks this group: kg, reps, the next set.
     for (var index = 0; index < exercise.sets.length; index += 1)
       WorkoutSetRow(
-        key: ValueKey('${exercise.exerciseId ?? exercise.name}-$index'),
+        // Not the id: a new exercise is given one while its first set is being
+        // typed, and a changed key takes the field and its keyboard away.
+        key: ValueKey('${state.activeExerciseIndex}-${exercise.name}-$index'),
         index: index,
         set: exercise.sets[index],
         reference: index < referenceSets.length ? referenceSets[index] : null,
         canRemove: exercise.sets.length > 1,
+        isLast: index == exercise.sets.length - 1,
+        takesFocus: index == newSet,
         onChanged: ({weight, reps}) =>
             controller.updateSet(index, weight: weight, reps: reps),
         onRemove: () => controller.removeSet(index),
       ),
-    SizedBox(
-      height: 48,
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton.icon(
-          onPressed: controller.addSet,
-          icon: const Icon(Icons.add_rounded, size: 20),
-          label: const Text('Add set'),
-        ),
-      ),
-    ),
+    _QuietRow(icon: Icons.add_rounded, label: 'Add set', onTap: onAddSet),
     if (showExerciseNotes || exercise.notes.isNotEmpty) ...[
-      const SizedBox(height: LuqaSpacing.lg),
+      const SizedBox(height: LuqaSpacing.sm),
       _ExerciseNotesField(
-        key: ValueKey('notes-${exercise.exerciseId ?? exercise.name}'),
+        key: ValueKey('notes-${state.activeExerciseIndex}-${exercise.name}'),
         notes: exercise.notes,
-        onChanged: controller.updateExerciseNotes,
+        onChanged: (notes) {
+          // Clearing a note to write another must not close the field.
+          if (notes.isEmpty) onShowNotes();
+          controller.updateExerciseNotes(notes);
+        },
       ),
     ] else
-      SizedBox(
-        height: 48,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton(
-            onPressed: onShowNotes,
-            child: const Text('Add note'),
-          ),
-        ),
+      _QuietRow(
+        icon: Icons.notes_rounded,
+        label: 'Add note',
+        onTap: onShowNotes,
       ),
+    ProgressSparkline(points: state.activeHistory?.points ?? const []),
   ];
 }
 
+/// A full-width action that reads as one more line of the table above it.
+class _QuietRow extends StatelessWidget {
+  const _QuietRow({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      button: true,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(LuqaRadii.compact),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 32,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Icon(
+                    icon,
+                    size: 20,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              Expanded(child: Text(label, style: theme.textTheme.labelLarge)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The rest of the workout, one tap from being the set table above.
 class _ExerciseQueue extends StatelessWidget {
   const _ExerciseQueue({
     required this.state,
     required this.controller,
-    required this.embedded,
+    required this.onAdd,
   });
 
   final WorkoutState state;
   final WorkoutController controller;
-  final bool embedded;
+  final VoidCallback onAdd;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final exercises = state.draft!.exercises;
-    if (exercises.length <= 1) return const SizedBox.shrink();
-    final others = <({int index, WorkoutExerciseDraft exercise})>[
-      for (var index = 0; index < exercises.length; index += 1)
-        if (index != state.activeExerciseIndex)
-          (index: index, exercise: exercises[index]),
-    ];
-    Widget row(({int index, WorkoutExerciseDraft exercise}) item) {
-      final index = item.index;
-      final exercise = item.exercise;
+    Widget row(int index) {
+      final exercise = exercises[index];
       final reference = exercise.exerciseId == null
           ? null
           : state.overview?.referenceFor(
               exercise.exerciseId!,
               state.draft!.locationId,
             );
+      final detail = exercise.completedSetCount > 0
+          ? gymSetCount(exercise.completedSetCount)
+          : reference?.sets.isNotEmpty == true &&
+                reference!.sessionId != state.sessionId
+          ? 'Last here · ${reference.sets.map(formatGymSet).join(' · ')}'
+          : 'Not started';
       return InkWell(
         onTap: () => controller.selectExercise(index),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 60),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      exercise.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: LuqaSpacing.xs),
-                    Text(
-                      exercise.completedSetCount > 0
-                          ? '${exercise.completedSetCount} sets'
-                          : reference?.raw.isNotEmpty == true
-                          ? 'Last here · ${reference!.raw}'
-                          : 'Not started',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ],
+          constraints: const BoxConstraints(minHeight: 56),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.sm),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  exercise.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyLarge,
                 ),
-              ),
-              const Icon(Icons.chevron_right_rounded),
-            ],
+                Text(
+                  detail,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       );
     }
 
-    if (embedded) {
-      return Column(
-        children: [
-          for (var index = 0; index < others.length; index += 1) ...[
-            row(others[index]),
-            if (index < others.length - 1) const Divider(),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var index = 0; index < exercises.length; index += 1)
+          if (index != state.activeExerciseIndex) ...[
+            row(index),
+            const Divider(),
           ],
-        ],
-      );
-    }
-    return ListView.separated(
-      padding: const EdgeInsets.symmetric(
-        horizontal: LuqaSpacing.lg,
-        vertical: LuqaSpacing.lg,
-      ),
-      itemCount: others.length,
-      separatorBuilder: (_, _) => const Divider(),
-      itemBuilder: (context, index) => row(others[index]),
+        _QuietRow(icon: Icons.add_rounded, label: 'Add exercise', onTap: onAdd),
+      ],
     );
   }
 }
@@ -788,12 +784,10 @@ class _WorkoutSkeleton extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(height: 52, color: raised),
-          const SizedBox(height: LuqaSpacing.xxl),
           Container(width: 220, height: 32, color: raised),
-          const SizedBox(height: LuqaSpacing.xl),
-          Container(height: 72, color: raised),
-          const SizedBox(height: LuqaSpacing.xl),
+          const SizedBox(height: LuqaSpacing.xxl),
+          Container(height: 56, color: raised),
+          const SizedBox(height: LuqaSpacing.sm),
           Container(height: 56, color: raised),
           const SizedBox(height: LuqaSpacing.sm),
           Container(height: 56, color: raised),

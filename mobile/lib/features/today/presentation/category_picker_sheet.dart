@@ -42,6 +42,7 @@ class _CategoryPickerSheetState extends ConsumerState<_CategoryPickerSheet> {
   final _searchController = TextEditingController();
   String _query = '';
   bool _creating = false;
+  String? _error;
 
   @override
   void dispose() {
@@ -51,10 +52,18 @@ class _CategoryPickerSheetState extends ConsumerState<_CategoryPickerSheet> {
 
   Future<void> _create() async {
     if (_creating || _query.trim().isEmpty) return;
-    setState(() => _creating = true);
+    setState(() {
+      _creating = true;
+      _error = null;
+    });
     final category = await ref
         .read(timelineControllerProvider.notifier)
-        .addCategory(_query);
+        .addCategory(
+          _query,
+          onError: (message) {
+            if (mounted) setState(() => _error = message);
+          },
+        );
     if (!mounted) return;
     setState(() => _creating = false);
     if (category != null) {
@@ -102,17 +111,39 @@ class _CategoryPickerSheetState extends ConsumerState<_CategoryPickerSheet> {
           child: TextField(
             controller: _searchController,
             autofocus: false,
+            // The server refuses a longer name, and by then the category has
+            // been used offline.
+            maxLength: 60,
             textInputAction: TextInputAction.search,
             decoration: const InputDecoration(
+              counterText: '',
               labelText: 'Search or create',
               prefixIcon: Icon(Icons.search_rounded),
             ),
-            onChanged: (value) => setState(() => _query = value),
+            onChanged: (value) => setState(() {
+              _query = value;
+              _error = null;
+            }),
             onSubmitted: (_) {
               if (!exact) _create();
             },
           ),
         ),
+        // Here, where the name was typed, rather than on the screen behind.
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, LuqaSpacing.sm, 20, 0),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                _error!,
+                key: const ValueKey('category-error'),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
+              ),
+            ),
+          ),
         const SizedBox(height: LuqaSpacing.md),
         Expanded(
           child: ListView(

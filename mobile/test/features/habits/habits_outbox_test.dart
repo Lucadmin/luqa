@@ -34,10 +34,7 @@ void main() {
 
     test('two habits ticked on the same day stay two requests', () {
       final queue = fold([
-        WriteHabitLog(
-          log: log('water', '2026-03-11', count: 1),
-          queuedAt: _at,
-        ),
+        WriteHabitLog(log: log('water', '2026-03-11', count: 1), queuedAt: _at),
         WriteHabitLog(log: log('read', '2026-03-11', count: 1), queuedAt: _at),
       ]);
       expect(queue, hasLength(2));
@@ -45,14 +42,8 @@ void main() {
 
     test('the same habit on two days stays two requests', () {
       final queue = fold([
-        WriteHabitLog(
-          log: log('water', '2026-03-10', count: 1),
-          queuedAt: _at,
-        ),
-        WriteHabitLog(
-          log: log('water', '2026-03-11', count: 1),
-          queuedAt: _at,
-        ),
+        WriteHabitLog(log: log('water', '2026-03-10', count: 1), queuedAt: _at),
+        WriteHabitLog(log: log('water', '2026-03-11', count: 1), queuedAt: _at),
       ]);
       expect(queue, hasLength(2));
     });
@@ -92,13 +83,16 @@ void main() {
       expect((queue.single as UpdateHabit).habit.name, 'Two');
     });
 
-    test('archiving an unsent habit drops the create rather than sending it', () {
-      final queue = fold([
-        CreateHabit(habit: named('h1'), queuedAt: _at),
-        ArchiveHabit(habitId: 'h1', name: 'h1', queuedAt: _at),
-      ]);
-      expect(queue, isEmpty);
-    });
+    test(
+      'archiving an unsent habit drops the create rather than sending it',
+      () {
+        final queue = fold([
+          CreateHabit(habit: named('h1'), queuedAt: _at),
+          ArchiveHabit(habitId: 'h1', name: 'h1', queuedAt: _at),
+        ]);
+        expect(queue, isEmpty);
+      },
+    );
 
     test('archiving a habit the server has still sends the archive', () {
       final queue = fold([
@@ -214,10 +208,7 @@ void main() {
         'the habit Read',
       );
       expect(
-        WriteHabitLog(
-          log: log('h1', '2026-03-11'),
-          queuedAt: _at,
-        ).describe(),
+        WriteHabitLog(log: log('h1', '2026-03-11'), queuedAt: _at).describe(),
         "2026-03-11's progress",
       );
     });

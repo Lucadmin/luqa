@@ -43,9 +43,15 @@ class PersonAvatar extends StatelessWidget {
         border: Border.all(color: color.withValues(alpha: dimmed ? 0.2 : 0.4)),
       ),
       child: glyph != null && glyph.isNotEmpty
-          ? Text(glyph, style: TextStyle(fontSize: box * 0.44))
+          // The box has grown with the text size already.
+          ? Text(
+              glyph,
+              textScaler: TextScaler.noScaling,
+              style: TextStyle(fontSize: box * 0.44),
+            )
           : Text(
               initialsOf(name),
+              textScaler: TextScaler.noScaling,
               style: Theme.of(context).textTheme.labelMedium?.copyWith(
                 color: _readable(context, color),
                 fontSize: box * 0.36,
@@ -61,7 +67,11 @@ class PersonAvatar extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final hsl = HSLColor.fromColor(color);
     return hsl
-        .withLightness(isDark ? hsl.lightness.clamp(0.62, 1.0) : hsl.lightness.clamp(0.0, 0.42))
+        .withLightness(
+          isDark
+              ? hsl.lightness.clamp(0.62, 1.0)
+              : hsl.lightness.clamp(0.0, 0.42),
+        )
         .toColor();
   }
 }

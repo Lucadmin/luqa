@@ -17,6 +17,10 @@ const kInitialBackfill = Duration(days: 30);
 /// trusted as final.
 const kResyncOverlap = Duration(days: 3);
 
+/// Longer than any one night. A session that began before the read did may not
+/// be returned by it, so deletions are only reconciled this far in.
+const kLongestSession = Duration(hours: 24);
+
 /// Minimum gap between automatic syncs. A night lands once a day, so anything
 /// tighter just spends battery re-reading sessions that have not changed. It is
 /// measured from the last *attempt*, so a failing sync backs off too.
@@ -92,24 +96,32 @@ class HealthSyncController extends Notifier<HealthSyncState> {
   }
 
   /// Reads platform availability and permission status without prompting.
+  ///
+  /// A sync already running keeps its stage: marking it idle from here would
+  /// let a second one start on top of it.
   Future<void> refreshStatus() async {
-    state = state.copyWith(stage: HealthSyncStage.checking, clearError: true);
+    if (state.stage != HealthSyncStage.syncing) {
+      state = state.copyWith(stage: HealthSyncStage.checking, clearError: true);
+    }
+    HealthSyncStage settled() => state.stage == HealthSyncStage.checking
+        ? HealthSyncStage.idle
+        : state.stage;
     try {
       final availability = await _reader.availability();
       final granted = availability == HealthAvailability.available
           ? await _reader.hasPermissions()
           : false;
+      final lastSyncedAt = await _store.lastSyncedAt();
+      if (!ref.mounted) return;
       state = state.copyWith(
         availability: availability,
         permissionGranted: granted,
-        lastSyncedAt: await _store.lastSyncedAt(),
-        stage: HealthSyncStage.idle,
+        lastSyncedAt: lastSyncedAt,
+        stage: settled(),
       );
     } on Object catch (error) {
-      state = state.copyWith(
-        stage: HealthSyncStage.idle,
-        error: _message(error),
-      );
+      if (!ref.mounted) return;
+      state = state.copyWith(stage: settled(), error: _message(error));
     }
   }
 
@@ -121,6 +133,7 @@ class HealthSyncController extends Notifier<HealthSyncState> {
     state = state.copyWith(stage: HealthSyncStage.checking, clearError: true);
     try {
       final granted = await _reader.requestPermissions();
+      if (!ref.mounted) return;
       state = state.copyWith(
         permissionGranted: granted,
         stage: HealthSyncStage.idle,
@@ -128,6 +141,7 @@ class HealthSyncController extends Notifier<HealthSyncState> {
       );
       if (granted) await sync();
     } on Object catch (error) {
+      if (!ref.mounted) return;
       state = state.copyWith(
         stage: HealthSyncStage.idle,
         error: _message(error),
@@ -145,6 +159,7 @@ class HealthSyncController extends Notifier<HealthSyncState> {
     if (state.isBusy) return;
 
     final attempted = await _store.lastAttemptedAt();
+    if (!ref.mounted) return;
     if (attempted != null &&
         DateTime.now().difference(attempted) < kAutoSyncMinInterval) {
       return;
@@ -156,6 +171,7 @@ class HealthSyncController extends Notifier<HealthSyncState> {
     } on Object {
       return;
     }
+    if (!ref.mounted) return;
 
     // Reflect what the quiet check just learned, so opening Settings after an
     // automatic sync shows the real state rather than "Checking availability…".
@@ -180,31 +196,59 @@ class HealthSyncController extends Notifier<HealthSyncState> {
     );
 
     try {
+      // Asked every time, because access can be taken away between launches
+      // and a read without it looks exactly like having slept not at all.
+      final granted = await _reader.hasPermissions();
+      if (!ref.mounted) return;
+      if (!granted) {
+        state = state.copyWith(
+          permissionGranted: false,
+          stage: HealthSyncStage.idle,
+          error: auto ? null : 'Health Connect access was not granted.',
+        );
+        return;
+      }
+
       final now = DateTime.now();
       // Recorded before the work, not after: a sync that hangs or throws must
       // still push the next automatic attempt out by the throttle interval.
       await _store.setLastAttemptedAt(now);
       final backfilled = await _store.backfilledThrough();
+      // Never further back than the first sync could reach: Health Connect
+      // stops returning older sessions, and the server would take their
+      // absence from the window as deletion.
+      final floor = now.subtract(kInitialBackfill);
       final from = full || backfilled == null
-          ? now.subtract(kInitialBackfill)
-          : _earlier(
-              now.subtract(kResyncOverlap),
-              backfilled.add(const Duration(seconds: 1)),
+          ? floor
+          : _later(
+              floor,
+              _earlier(
+                now.subtract(kResyncOverlap),
+                backfilled.add(const Duration(seconds: 1)),
+              ),
             );
       // Reach slightly past now: a session that ends a moment from now still
       // belongs in this window.
       final to = now.add(const Duration(hours: 1));
 
       final read = await _reader.read(from: from, to: to);
+      if (!ref.mounted) return;
       final response = await _api.pushHealthSync(
         api.HealthSyncRequest(
           source_: api.Optional.present(api.DeviceHealthSource.HEALTH_CONNECT),
           sleep: api.Optional.present(
             api.SleepSyncPayload(
               entries: api.Optional.present(read.sleep),
-              window: api.Optional.present(
-                api.SleepSyncWindow(from: from.toUtc(), to: to.toUtc()),
-              ),
+              // A failed query comes back empty rather than as an error, so
+              // an empty read authorises no deletions.
+              window: read.sleep.isEmpty
+                  ? const api.Optional.absent()
+                  : api.Optional.present(
+                      api.SleepSyncWindow(
+                        from: from.add(kLongestSession).toUtc(),
+                        to: to.toUtc(),
+                      ),
+                    ),
             ),
           ),
           samples: api.Optional.present(read.samples),
@@ -213,6 +257,7 @@ class HealthSyncController extends Notifier<HealthSyncState> {
 
       await _store.setLastSyncedAt(now);
       if (full || backfilled == null) await _store.setBackfilledThrough(from);
+      if (!ref.mounted) return;
 
       state = state.copyWith(
         stage: HealthSyncStage.idle,
@@ -220,6 +265,7 @@ class HealthSyncController extends Notifier<HealthSyncState> {
         lastResult: _summary(response),
       );
     } on Object catch (error) {
+      if (!ref.mounted) return;
       state = state.copyWith(
         stage: HealthSyncStage.idle,
         error: auto ? null : _message(error),
@@ -228,6 +274,8 @@ class HealthSyncController extends Notifier<HealthSyncState> {
   }
 
   static DateTime _earlier(DateTime a, DateTime b) => a.isBefore(b) ? a : b;
+
+  static DateTime _later(DateTime a, DateTime b) => a.isAfter(b) ? a : b;
 
   String _summary(api.HealthSyncResponse response) {
     final imported = response.sleep.imported;

@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luqa/features/money/presentation/money_formatters.dart';
 
@@ -26,10 +27,13 @@ void main() {
       expect(formatMoney(0, 'EUR', signed: true), '€0.00');
     });
 
-    test('an unknown currency falls back to its code rather than a wrong sign', () {
-      expect(formatMoney(500, 'HUF'), 'HUF 5.00');
-      expect(currencySymbol('USD'), r'$');
-    });
+    test(
+      'an unknown currency falls back to its code rather than a wrong sign',
+      () {
+        expect(formatMoney(500, 'HUF'), 'HUF 5.00');
+        expect(currencySymbol('USD'), r'$');
+      },
+    );
   });
 
   group('parseAmountToCents', () {
@@ -64,10 +68,38 @@ void main() {
   });
 
   group('balanceLabel', () {
-    test('states the direction in words, so colour is never the only signal', () {
-      expect(balanceLabel(1200, 'Mira'), 'Mira owes you');
-      expect(balanceLabel(-1200, 'Mira'), 'You owe Mira');
-      expect(balanceLabel(0, 'Mira'), 'Settled up');
+    test(
+      'states the direction in words, so colour is never the only signal',
+      () {
+        expect(balanceLabel(1200, 'Mira'), 'Mira owes you');
+        expect(balanceLabel(-1200, 'Mira'), 'You owe Mira');
+        expect(balanceLabel(0, 'Mira'), 'Settled up');
+      },
+    );
+  });
+
+  group('moneyDayLabel', () {
+    testWidgets('yesterday is yesterday when the clocks went forward', (
+      tester,
+    ) async {
+      // The European change of 2026, on the machine's own clock: a day of 23
+      // hours lies between these two midnights. Elsewhere this is any Monday.
+      late String label;
+      late String before;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) {
+              final now = DateTime(2026, 3, 30, 9);
+              label = moneyDayLabel(context, '2026-03-29', now);
+              before = moneyDayLabel(context, '2026-03-28', now);
+              return const SizedBox();
+            },
+          ),
+        ),
+      );
+      expect(label, 'Yesterday');
+      expect(before, isNot('Yesterday'));
     });
   });
 }

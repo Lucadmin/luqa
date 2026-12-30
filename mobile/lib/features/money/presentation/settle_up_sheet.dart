@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:luqa/design_system/luqa_form_sheet.dart';
+import 'package:luqa/design_system/luqa_segments.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/money/application/money_controller.dart';
 import 'package:luqa/features/money/data/money_repository.dart';
 import 'package:luqa/features/money/domain/money_models.dart';
 import 'package:luqa/features/money/presentation/money_formatters.dart';
-import 'package:luqa/features/money/presentation/widgets/person_avatar.dart';
+import 'package:luqa/features/money/presentation/widgets/money_date_picker.dart';
 
 /// Clearing a debt.
 ///
@@ -20,18 +22,13 @@ Future<void> showSettleUpSheet(
   required int balanceCents,
   required String currency,
 }) {
-  return showModalBottomSheet<void>(
-    context: context,
-    useRootNavigator: true,
-    useSafeArea: true,
-    isScrollControlled: true,
-    builder: (context) => Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: _SettleUpSheet(
-        person: person,
-        balanceCents: balanceCents,
-        currency: currency,
-      ),
+  ref.invalidate(moneyNowProvider);
+  return showLuqaFormSheet<void>(
+    context,
+    builder: (context) => _SettleUpSheet(
+      person: person,
+      balanceCents: balanceCents,
+      currency: currency,
     ),
   );
 }
@@ -52,20 +49,38 @@ class _SettleUpSheet extends ConsumerStatefulWidget {
 }
 
 class _SettleUpSheetState extends ConsumerState<_SettleUpSheet> {
+  late final String _fullAmount = (widget.balanceCents.abs() / 100)
+      .toStringAsFixed(2);
   late final TextEditingController _amount = TextEditingController(
-    text: (widget.balanceCents.abs() / 100).toStringAsFixed(2),
+    text: _fullAmount,
   );
   late final TextEditingController _notes = TextEditingController();
 
   /// Positive balance means they owe the user, so the money comes to them.
-  late SettlementDirection _direction = widget.balanceCents > 0
+  late final SettlementDirection _owedDirection = widget.balanceCents > 0
       ? SettlementDirection.toMe
       : SettlementDirection.fromMe;
+  late SettlementDirection _direction = _owedDirection;
 
-  late String _dateKey = moneyDateKey(ref.read(moneyNowProvider));
+  late final String _today = moneyDateKey(ref.read(moneyNowProvider));
+  late String _dateKey = _today;
   bool _saving = false;
+  String? _error;
 
   int get _amountCents => parseAmountToCents(_amount.text) ?? 0;
+
+  bool get _dirty =>
+      _amount.text != _fullAmount ||
+      _notes.text.isNotEmpty ||
+      _direction != _owedDirection ||
+      _dateKey != _today;
+
+  @override
+  void initState() {
+    super.initState();
+    // Pinned as the sheet opens, not when the date is first asked for.
+    _dateKey = _today;
+  }
 
   @override
   void dispose() {
@@ -75,8 +90,11 @@ class _SettleUpSheetState extends ConsumerState<_SettleUpSheet> {
   }
 
   Future<void> _save() async {
-    if (_amountCents <= 0 || _saving) return;
-    setState(() => _saving = true);
+    if (_amountCents <= 0 || _amountCents > maxAmountCents || _saving) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
     final ok = await ref
         .read(moneyControllerProvider.notifier)
         .settleUp(
@@ -92,21 +110,20 @@ class _SettleUpSheetState extends ConsumerState<_SettleUpSheet> {
     if (ok) {
       Navigator.of(context).pop();
     } else {
-      setState(() => _saving = false);
+      setState(() {
+        _saving = false;
+        _error = ref.read(moneyControllerProvider).error;
+      });
     }
   }
 
   Future<void> _pickDate() async {
-    final now = ref.read(moneyNowProvider);
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: moneyDateFromKey(_dateKey),
-      firstDate: DateTime(now.year - 5),
-      lastDate: DateTime(now.year + 1),
+    final picked = await pickMoneyDate(
+      context,
+      dateKey: _dateKey,
+      now: ref.read(moneyNowProvider),
     );
-    if (picked != null && mounted) {
-      setState(() => _dateKey = moneyDateKey(picked));
-    }
+    if (picked != null && mounted) setState(() => _dateKey = picked);
   }
 
   @override
@@ -115,37 +132,27 @@ class _SettleUpSheetState extends ConsumerState<_SettleUpSheet> {
     final name = widget.person.name;
     final outstanding = widget.balanceCents.abs();
     final now = ref.watch(moneyNowProvider);
-    final remaining = outstanding - _amountCents;
+    // What would still be open afterwards, with the sign the balance has. Money
+    // going the other way from the debt adds to it rather than paying it off.
+    final after = _direction == SettlementDirection.toMe
+        ? widget.balanceCents - _amountCents
+        : widget.balanceCents + _amountCents;
+    final remaining = after * widget.balanceCents.sign;
 
-    return SafeArea(
-      top: false,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(
-          LuqaSpacing.lg,
-          0,
-          LuqaSpacing.lg,
-          LuqaSpacing.lg,
-        ),
+    return LuqaFormSheet(
+      title: 'Settle up with $name',
+      actionLabel: 'Record payback',
+      onAction: _amountCents > 0 && _amountCents <= maxAmountCents
+          ? _save
+          : null,
+      isDirty: _dirty,
+      isBusy: _saving,
+      error: _error,
+      child: AbsorbPointer(
+        absorbing: _saving,
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                PersonAvatar(
-                  name: name,
-                  colorValue: widget.person.colorValue,
-                  emoji: widget.person.emoji,
-                ),
-                const SizedBox(width: LuqaSpacing.md),
-                Expanded(
-                  child: Text(
-                    'Settle up with $name',
-                    style: theme.textTheme.titleLarge,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: LuqaSpacing.lg),
             Row(
               crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,
@@ -188,6 +195,8 @@ class _SettleUpSheetState extends ConsumerState<_SettleUpSheet> {
             Text(
               _amountCents <= 0
                   ? '${formatMoney(outstanding, widget.currency)} outstanding'
+                  : _amountCents > maxAmountCents
+                  ? 'That is more than ${formatMoney(maxAmountCents, widget.currency, compact: true)}, the most it can be.'
                   : remaining > 0
                   ? 'Leaves ${formatMoney(remaining, widget.currency)} outstanding'
                   : remaining == 0
@@ -198,43 +207,42 @@ class _SettleUpSheetState extends ConsumerState<_SettleUpSheet> {
               ),
             ),
             const SizedBox(height: LuqaSpacing.xl),
-            SegmentedButton<SettlementDirection>(
+            LuqaSegments<SettlementDirection>(
               segments: [
-                ButtonSegment(
+                LuqaSegment(
                   value: SettlementDirection.toMe,
-                  label: Text('$name paid me'),
+                  label: '$name paid me',
                 ),
-                const ButtonSegment(
+                const LuqaSegment(
                   value: SettlementDirection.fromMe,
-                  label: Text('I paid them'),
+                  label: 'I paid them',
                 ),
               ],
-              selected: {_direction},
-              showSelectedIcon: false,
-              onSelectionChanged: (selection) =>
-                  setState(() => _direction = selection.first),
+              selected: _direction,
+              onChanged: (direction) => setState(() => _direction = direction),
             ),
             const SizedBox(height: LuqaSpacing.lg),
             TextField(
               controller: _notes,
               textCapitalization: TextCapitalization.sentences,
+              inputFormatters: [LengthLimitingTextInputFormatter(500)],
               decoration: const InputDecoration(
                 labelText: 'Note',
                 hintText: 'Cash, bank transfer…',
               ),
+              onChanged: (_) => setState(() {}),
             ),
-            const SizedBox(height: LuqaSpacing.md),
-            OutlinedButton.icon(
-              onPressed: _pickDate,
-              icon: const Icon(Icons.calendar_today_rounded, size: 18),
-              label: Text(moneyDayLabel(context, _dateKey, now)),
-            ),
-            const SizedBox(height: LuqaSpacing.xl),
-            SizedBox(
-              height: 52,
-              child: FilledButton(
-                onPressed: _amountCents > 0 && !_saving ? _save : null,
-                child: const Text('Record payback'),
+            const SizedBox(height: LuqaSpacing.xs),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: _pickDate,
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                  foregroundColor: theme.colorScheme.onSurfaceVariant,
+                ),
+                icon: const Icon(Icons.calendar_today_rounded, size: 18),
+                label: Text(moneyDayLabel(context, _dateKey, now)),
               ),
             ),
           ],

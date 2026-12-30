@@ -60,12 +60,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Settings'), findsOneWidget);
-    expect(find.text('Account'), findsOneWidget);
     expect(find.text('Luca'), findsOneWidget);
     expect(find.text('luca@example.com'), findsOneWidget);
     expect(find.text('Appearance'), findsOneWidget);
-    expect(find.text('Integrations'), findsOneWidget);
-    expect(find.text('Sign out'), findsOneWidget);
+    expect(find.text('Everything is synced'), findsOneWidget);
+    expect(find.text('Health Connect'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Sign out'), 100);
   });
 
   testWidgets('redirects the old profile route to merged settings', (
@@ -74,7 +74,6 @@ void main() {
     await pumpLuqa(tester, initialLocation: '/profile');
 
     expect(find.text('Settings'), findsOneWidget);
-    expect(find.text('Account'), findsOneWidget);
     expect(find.text('Luca'), findsOneWidget);
   });
 
@@ -91,7 +90,6 @@ void main() {
     );
 
     expect(find.text('Settings'), findsOneWidget);
-    expect(find.text('Account'), findsOneWidget);
     expect(find.text('Appearance'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

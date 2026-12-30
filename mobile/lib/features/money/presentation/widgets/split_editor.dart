@@ -1,12 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:luqa/design_system/luqa_segments.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/money/domain/money_models.dart';
 import 'package:luqa/features/money/domain/money_split.dart';
 import 'package:luqa/features/money/presentation/money_formatters.dart';
+import 'package:luqa/features/money/presentation/widgets/money_layout.dart';
 import 'package:luqa/features/money/presentation/widgets/person_avatar.dart';
 
-/// Who carries what, previewed in exact cents while it is being decided.
+/// Who is on the bill and what each carries, previewed in exact cents while it
+/// is being decided.
+///
+/// One list: everybody is named once. Those on the bill are rows with their
+/// share; everybody else is a chip underneath that puts them on it.
 ///
 /// The preview is not an estimate: it runs the same allocation the server will
 /// re-run on save, down to which person absorbs the odd cent. That is the
@@ -21,9 +27,13 @@ class SplitEditor extends StatelessWidget {
     required this.split,
     required this.amountCents,
     required this.allowGifts,
+    required this.others,
     required this.onModeChanged,
     required this.onIncludeMeChanged,
     required this.onParticipantChanged,
+    required this.onAdd,
+    required this.onRemove,
+    required this.onAddNew,
     super.key,
   });
 
@@ -37,196 +47,320 @@ class SplitEditor extends StatelessWidget {
   /// A treat only means something when the user is the one who paid.
   final bool allowGifts;
 
+  /// Who could still be put on the bill.
+  final List<Person> others;
+
   final ValueChanged<SplitMode> onModeChanged;
   final ValueChanged<bool> onIncludeMeChanged;
   final ValueChanged<SplitParticipant> onParticipantChanged;
+  final ValueChanged<Person> onAdd;
+  final ValueChanged<String> onRemove;
+  final VoidCallback onAddNew;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _ModeSelector(mode: mode, onChanged: onModeChanged),
-        if (mode == SplitMode.equal) ...[
-          const SizedBox(height: LuqaSpacing.sm),
-          _IncludeMeToggle(value: includeMe, onChanged: onIncludeMeChanged),
-        ],
-        const SizedBox(height: LuqaSpacing.md),
-        const Divider(),
-        _MyShareRow(
-          amountCents: split.myShareCents,
-          currency: overview.currency,
-          totalCents: amountCents,
+        Text(
+          'Split with',
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
         ),
-        for (final participant in participants) ...[
-          const Divider(),
-          _ParticipantRow(
-            key: ValueKey('share-${participant.personId}'),
-            person: overview.personById(participant.personId),
-            participant: participant,
-            amountCents: split.amountFor(participant.personId),
-            currency: overview.currency,
-            mode: mode,
-            allowGifts: allowGifts,
-            onChanged: onParticipantChanged,
-          ),
-        ],
-        const Divider(),
-        if (split.overAssigned) ...[
-          const SizedBox(height: LuqaSpacing.md),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                Icons.error_outline_rounded,
-                size: 18,
-                color: theme.colorScheme.error,
-              ),
-              const SizedBox(width: LuqaSpacing.sm),
-              Expanded(
-                child: Text(
-                  mode == SplitMode.percent
-                      ? 'The shares add up to more than 100%.'
-                      : 'The shares add up to more than the total.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.error,
-                  ),
-                ),
-              ),
+        const SizedBox(height: LuqaSpacing.sm),
+        if (participants.isNotEmpty) ...[
+          LuqaSegments<SplitMode>(
+            segments: const [
+              LuqaSegment(value: SplitMode.equal, label: 'Equal'),
+              LuqaSegment(value: SplitMode.percent, label: 'Percent'),
+              LuqaSegment(value: SplitMode.amount, label: 'Amounts'),
             ],
+            selected: mode,
+            onChanged: onModeChanged,
           ),
+          const SizedBox(height: LuqaSpacing.xs),
+          _MyShareRow(
+            amountCents: split.myShareCents,
+            currency: overview.currency,
+            totalCents: amountCents,
+            mode: mode,
+            included: includeMe,
+            onIncludedChanged: onIncludeMeChanged,
+          ),
+          for (final participant in participants) ...[
+            const Divider(),
+            _ParticipantRow(
+              key: ValueKey('share-${participant.personId}'),
+              person: overview.personById(participant.personId),
+              participant: participant,
+              amountCents: split.amountFor(participant.personId),
+              currency: overview.currency,
+              mode: mode,
+              allowGifts: allowGifts,
+              onChanged: onParticipantChanged,
+              onRemove: () => onRemove(participant.personId),
+            ),
+          ],
+          const SizedBox(height: LuqaSpacing.sm),
         ],
+        Wrap(
+          spacing: LuqaSpacing.sm,
+          runSpacing: LuqaSpacing.sm,
+          children: [
+            for (final person in others)
+              _AddChip(
+                key: ValueKey('split-person-${person.id}'),
+                label: person.name,
+                semanticsLabel: 'Add ${person.name}',
+                mark: PersonAvatar(
+                  name: person.name,
+                  colorValue: person.colorValue,
+                  emoji: person.emoji,
+                  size: 24,
+                ),
+                onTap: () => onAdd(person),
+              ),
+            _AddChip(
+              label: 'Someone new',
+              mark: Icon(
+                Icons.add_rounded,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              onTap: onAddNew,
+            ),
+          ],
+        ),
       ],
     );
   }
 }
 
-class _ModeSelector extends StatelessWidget {
-  const _ModeSelector({required this.mode, required this.onChanged});
+class _AddChip extends StatelessWidget {
+  const _AddChip({
+    required this.label,
+    required this.mark,
+    required this.onTap,
+    this.semanticsLabel,
+    super.key,
+  });
 
-  final SplitMode mode;
-  final ValueChanged<SplitMode> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return SegmentedButton<SplitMode>(
-      segments: const [
-        ButtonSegment(value: SplitMode.equal, label: Text('Equal')),
-        ButtonSegment(value: SplitMode.percent, label: Text('Percent')),
-        ButtonSegment(value: SplitMode.amount, label: Text('Amounts')),
-      ],
-      selected: {mode},
-      showSelectedIcon: false,
-      onSelectionChanged: (selection) => onChanged(selection.first),
-    );
-  }
-}
-
-class _IncludeMeToggle extends StatelessWidget {
-  const _IncludeMeToggle({required this.value, required this.onChanged});
-
-  final bool value;
-  final ValueChanged<bool> onChanged;
+  final String label;
+  final String? semanticsLabel;
+  final Widget mark;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return InkWell(
-      onTap: () => onChanged(!value),
-      borderRadius: BorderRadius.circular(LuqaRadii.compact),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.xs),
-        child: Row(
-          children: [
-            Checkbox(
-              value: value,
-              onChanged: (next) => onChanged(next ?? false),
-            ),
-            const SizedBox(width: LuqaSpacing.xs),
-            Expanded(
-              child: Text(
-                'Count me in the split',
-                style: theme.textTheme.bodyMedium,
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(LuqaRadii.compact),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.symmetric(
+            horizontal: LuqaSpacing.md,
+            vertical: LuqaSpacing.sm,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(LuqaRadii.compact),
+            border: Border.all(color: LuqaPalette.of(context).border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              mark,
+              const SizedBox(width: LuqaSpacing.sm),
+              Flexible(
+                child: Text(
+                  label,
+                  semanticsLabel: semanticsLabel,
+                  style: theme.textTheme.labelLarge,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// The user's own slice. Always shown, never editable: it is whatever the
-/// bill has left after everyone else, which is what makes the total exact.
+/// The columns every share row is laid out in, so that the figures line up.
+const _markSize = 32.0;
+const _toggleWidth = 52.0;
+const _shareWidth = 88.0;
+const _removeWidth = 48.0;
+
+/// The frame of one share: who, the one thing that can be switched about them,
+/// their figure, and the way off the bill.
+class _ShareRow extends StatelessWidget {
+  const _ShareRow({
+    required this.mark,
+    required this.name,
+    required this.share,
+    this.note,
+    this.toggle,
+    this.remove,
+  });
+
+  final Widget mark;
+  final String name;
+  final Widget? note;
+  final Widget? toggle;
+  final Widget share;
+  final Widget? remove;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final stacked = moneyStacked(context);
+    final who = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodyLarge?.copyWith(
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        ?note,
+      ],
+    );
+    final top = Row(
+      children: [
+        mark,
+        const SizedBox(width: LuqaSpacing.md),
+        Expanded(child: who),
+        SizedBox(
+          width: _toggleWidth,
+          child: Center(child: toggle),
+        ),
+        if (!stacked)
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: _shareWidth),
+            child: Align(
+              alignment: Alignment.centerRight,
+              widthFactor: 1,
+              child: share,
+            ),
+          ),
+        SizedBox(width: _removeWidth, child: remove),
+      ],
+    );
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 56),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.xs),
+        child: stacked
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  top,
+                  Padding(
+                    padding: const EdgeInsets.only(right: _removeWidth),
+                    child: share,
+                  ),
+                ],
+              )
+            : top,
+      ),
+    );
+  }
+}
+
+/// The user's own slice. Never editable: it is whatever the bill has left
+/// after everyone else, which is what makes the total exact. In an even split
+/// it can be switched out of the division altogether.
 class _MyShareRow extends StatelessWidget {
   const _MyShareRow({
     required this.amountCents,
     required this.currency,
     required this.totalCents,
+    required this.mode,
+    required this.included,
+    required this.onIncludedChanged,
   });
 
   final int amountCents;
   final String currency;
   final int totalCents;
+  final SplitMode mode;
+  final bool included;
+  final ValueChanged<bool> onIncludedChanged;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final percent = totalCents <= 0
-        ? null
-        : (amountCents * 100 / totalCents).round();
+    final palette = LuqaPalette.of(context);
+    final even = mode == SplitMode.equal;
+    final out = even && !included;
+    final quiet = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.md),
-      child: Row(
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: LuqaPalette.of(context).raised,
-              borderRadius: BorderRadius.circular(LuqaRadii.compact),
-              border: Border.all(color: LuqaPalette.of(context).border),
-            ),
-            child: Icon(
-              Icons.person_rounded,
-              size: 20,
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(width: LuqaSpacing.md),
-          Expanded(
-            child: Text(
-              'You',
-              style: theme.textTheme.bodyLarge?.copyWith(
-                fontWeight: FontWeight.w500,
+    final row = _ShareRow(
+      mark: Container(
+        width: _markSize,
+        height: _markSize,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: palette.raised,
+          borderRadius: BorderRadius.circular(LuqaRadii.compact),
+          border: Border.all(color: palette.border),
+        ),
+        child: Icon(
+          Icons.person_rounded,
+          size: 18,
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      name: 'You',
+      note: out
+          ? Text('Not in', style: quiet)
+          // What is left over, as a percentage, only matters while the others
+          // are being given percentages.
+          : mode == SplitMode.percent && totalCents > 0
+          ? Text('${(amountCents * 100 / totalCents).round()}%', style: quiet)
+          : null,
+      toggle: even
+          ? Semantics(
+              label: 'Count me in the split',
+              child: Switch(
+                key: const ValueKey('include-me'),
+                value: included,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onChanged: onIncludedChanged,
               ),
-            ),
-          ),
-          if (percent != null)
-            Padding(
-              padding: const EdgeInsets.only(right: LuqaSpacing.md),
-              child: Text(
-                '$percent%',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-          Text(
-            formatMoney(amountCents, currency),
-            style: theme.textTheme.bodyLarge?.copyWith(
-              fontWeight: FontWeight.w600,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
+            )
+          : null,
+      share: Text(
+        formatMoney(amountCents, currency),
+        style: theme.textTheme.bodyLarge?.copyWith(
+          fontWeight: FontWeight.w600,
+          color: out ? theme.colorScheme.onSurfaceVariant : null,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
       ),
     );
+
+    return even
+        ? MergeSemantics(
+            child: InkWell(
+              onTap: () => onIncludedChanged(!included),
+              child: row,
+            ),
+          )
+        : row;
   }
 }
 
@@ -239,6 +373,7 @@ class _ParticipantRow extends StatefulWidget {
     required this.mode,
     required this.allowGifts,
     required this.onChanged,
+    required this.onRemove,
     super.key,
   });
 
@@ -249,6 +384,7 @@ class _ParticipantRow extends StatefulWidget {
   final SplitMode mode;
   final bool allowGifts;
   final ValueChanged<SplitParticipant> onChanged;
+  final VoidCallback onRemove;
 
   @override
   State<_ParticipantRow> createState() => _ParticipantRowState();
@@ -267,7 +403,10 @@ class _ParticipantRowState extends State<_ParticipantRow> {
     // re-syncs when the mode changed underneath them or somebody else's edit
     // moved this share.
     if (oldWidget.mode != widget.mode ||
-        (!_focus.hasFocus && oldWidget.amountCents != widget.amountCents)) {
+        (!_focus.hasFocus &&
+            (oldWidget.amountCents != widget.amountCents ||
+                oldWidget.participant.percentBp !=
+                    widget.participant.percentBp))) {
       _input.text = _textFor(widget.mode);
     }
   }
@@ -280,14 +419,16 @@ class _ParticipantRowState extends State<_ParticipantRow> {
   }
 
   String _textFor(SplitMode mode) => switch (mode) {
-    SplitMode.percent => widget.participant.percentBp == null
-        ? ''
-        : (widget.participant.percentBp! / 100)
-              .toStringAsFixed(2)
-              .replaceFirst(RegExp(r'\.?0+$'), ''),
-    SplitMode.amount => widget.amountCents == 0
-        ? ''
-        : (widget.amountCents / 100).toStringAsFixed(2),
+    SplitMode.percent =>
+      widget.participant.percentBp == null
+          ? ''
+          : (widget.participant.percentBp! / 100)
+                .toStringAsFixed(2)
+                .replaceFirst(RegExp(r'\.?0+$'), ''),
+    SplitMode.amount =>
+      widget.amountCents == 0
+          ? ''
+          : (widget.amountCents / 100).toStringAsFixed(2),
     SplitMode.equal => '',
   };
 
@@ -297,7 +438,9 @@ class _ParticipantRowState extends State<_ParticipantRow> {
         final parsed = double.tryParse(value.trim().replaceAll(',', '.'));
         widget.onChanged(
           widget.participant.copyWith(
-            percentBp: parsed == null ? 0 : clampBp((parsed * 100).round()),
+            // Kept as typed. Reading 150 as 100 would save a split that is
+            // not the one on screen; past the whole bill, the editor says so.
+            percentBp: parsed == null ? 0 : (parsed * 100).round(),
           ),
         );
       case SplitMode.amount:
@@ -316,47 +459,30 @@ class _ParticipantRowState extends State<_ParticipantRow> {
     final theme = Theme.of(context);
     final palette = LuqaPalette.of(context);
     final person = widget.person;
-    final gifted = widget.participant.gifted;
+    // The flag is kept while somebody else is down as the payer, so putting it
+    // back to "You" brings the treat back, but until then nothing is covered.
+    final gifted = widget.allowGifts && widget.participant.gifted;
     final name = person?.name ?? 'Someone';
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.sm),
-      child: Row(
-        children: [
-          PersonAvatar(
-            name: name,
-            colorValue: person?.colorValue ?? 0xFF6366F1,
-            emoji: person?.emoji,
-          ),
-          const SizedBox(width: LuqaSpacing.md),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                if (gifted)
-                  Text(
-                    'Covered as a treat',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: palette.pink,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          if (widget.allowGifts)
-            IconButton(
+    return _ShareRow(
+      mark: PersonAvatar(
+        name: name,
+        colorValue: person?.colorValue ?? 0xFF6366F1,
+        emoji: person?.emoji,
+        size: _markSize,
+      ),
+      name: name,
+      note: gifted
+          ? Text(
+              'Covered as a treat',
+              style: theme.textTheme.bodyMedium?.copyWith(color: palette.pink),
+            )
+          : null,
+      toggle: widget.allowGifts
+          ? IconButton(
               tooltip: gifted
                   ? 'Stop covering $name'
                   : 'Cover $name as a treat',
-              visualDensity: VisualDensity.compact,
               onPressed: () => widget.onChanged(
                 widget.participant.copyWith(gifted: !gifted),
               ),
@@ -369,9 +495,10 @@ class _ParticipantRowState extends State<_ParticipantRow> {
                     ? palette.pink
                     : theme.colorScheme.onSurfaceVariant,
               ),
-            ),
-          if (widget.mode == SplitMode.equal)
-            Text(
+            )
+          : null,
+      share: widget.mode == SplitMode.equal
+          ? Text(
               formatMoney(widget.amountCents, widget.currency),
               style: theme.textTheme.bodyLarge?.copyWith(
                 fontWeight: FontWeight.w600,
@@ -380,8 +507,7 @@ class _ParticipantRowState extends State<_ParticipantRow> {
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             )
-          else
-            _ShareField(
+          : _ShareField(
               controller: _input,
               focusNode: _focus,
               suffix: widget.mode == SplitMode.percent
@@ -398,7 +524,15 @@ class _ParticipantRowState extends State<_ParticipantRow> {
                   : null,
               onChanged: _commit,
             ),
-        ],
+      remove: IconButton(
+        key: ValueKey('remove-person-${widget.participant.personId}'),
+        tooltip: 'Remove $name',
+        onPressed: widget.onRemove,
+        icon: Icon(
+          Icons.close_rounded,
+          size: 20,
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
       ),
     );
   }
@@ -423,7 +557,7 @@ class _ShareField extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return SizedBox(
-      width: 104,
+      width: MediaQuery.textScalerOf(context).scale(_shareWidth),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [

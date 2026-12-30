@@ -33,8 +33,13 @@ DateTime parseDateKey(String key) {
 
 /// The logical day an instant falls in: a block logged at 01:00 belongs to the
 /// day that has not ended yet, not to the one the clock just started.
-String logicalDateKey(DateTime at, int dayStartHour) =>
-    dateKeyOf(at.subtract(Duration(hours: dayStartHour)));
+///
+/// Decided by what the clock on the wall says rather than by taking hours off
+/// the instant. On the two nights a year the clocks change those disagree, and
+/// half past three would come out as the day before.
+String logicalDateKey(DateTime at, int dayStartHour) => dateKeyOf(
+  DateTime(at.year, at.month, at.hour < dayStartHour ? at.day - 1 : at.day),
+);
 
 String addDaysToKey(String key, int days) {
   final date = parseDateKey(key);
@@ -148,7 +153,8 @@ class DateKeyRange {
   final String from;
   final String to;
 
-  bool contains(String key) => key.compareTo(from) >= 0 && key.compareTo(to) <= 0;
+  bool contains(String key) =>
+      key.compareTo(from) >= 0 && key.compareTo(to) <= 0;
 }
 
 /// The period containing [dateKey], for a quota schedule.

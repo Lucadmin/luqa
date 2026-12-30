@@ -38,6 +38,8 @@ void main() {
 
     final boxes = _segments;
     expect(boxes, findsNWidgets(2));
+    expect(tester.getSize(boxes.at(0)).height, 6);
+    expect(tester.getSize(boxes.at(1)).height, 6);
     final credit = tester.getSize(boxes.at(0)).width;
     final debit = tester.getSize(boxes.at(1)).width;
     // Three quarters out, one quarter owed, minus the two-pixel gap between.

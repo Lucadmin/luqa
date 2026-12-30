@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:luqa/design_system/luqa_form_sheet.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/habits/application/habits_controller.dart';
 import 'package:luqa/features/habits/data/habits_repository.dart';
@@ -7,6 +8,7 @@ import 'package:luqa/features/habits/domain/habit.dart';
 import 'package:luqa/features/habits/domain/habit_schedule.dart';
 import 'package:luqa/features/habits/presentation/habit_formatters.dart';
 import 'package:luqa/features/habits/presentation/habit_icons.dart';
+import 'package:luqa/design_system/luqa_segments.dart';
 import 'package:luqa/features/habits/presentation/widgets/habit_glyph.dart';
 import 'package:luqa/features/habits/presentation/widgets/habit_pickers.dart';
 import 'package:luqa/features/today/application/timeline_controller.dart';
@@ -16,15 +18,9 @@ import 'package:luqa/features/today/application/timeline_controller.dart';
 /// [habit] null means a new one. Returns true once the device has recorded the
 /// change, which is immediately.
 Future<bool?> showHabitEditorSheet(BuildContext context, {Habit? habit}) {
-  return showModalBottomSheet<bool>(
-    context: context,
-    useRootNavigator: true,
-    useSafeArea: true,
-    isScrollControlled: true,
-    builder: (context) => Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: _HabitEditorSheet(habit: habit),
-    ),
+  return showLuqaFormSheet<bool>(
+    context,
+    builder: (context) => _HabitEditorSheet(habit: habit),
   );
 }
 
@@ -59,9 +55,37 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
   late bool _intervalFromLastDone = widget.habit?.intervalFromLastDone ?? false;
   late int _timesPerPeriod = widget.habit?.timesPerPeriod ?? 3;
 
+  /// The fields as the sheet opened with them, to know whether closing it
+  /// would lose anything.
+  late final String _opened;
+
   bool _saving = false;
+  String? _error;
 
   bool get _isEdit => widget.habit != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _opened = _fields;
+  }
+
+  String get _fields => [
+    _name.text,
+    _icon,
+    _colorValue,
+    _goalType,
+    _goalPeriod,
+    _targetCount,
+    _targetMinutes,
+    _categoryId,
+    _scheduleType,
+    _weekdays,
+    _weekInterval,
+    _intervalDays,
+    _intervalFromLastDone,
+    _timesPerPeriod,
+  ].join('|');
 
   @override
   void dispose() {
@@ -69,7 +93,7 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
     super.dispose();
   }
 
-  /// The habit as it would be, for the preview at the top of the sheet.
+  /// The habit as it would be, for the preview beside the name.
   Habit get _preview => Habit(
     id: widget.habit?.id ?? 'preview',
     name: _name.text.trim(),
@@ -106,12 +130,16 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
 
   Future<void> _save() async {
     if (!_canSave || _saving) return;
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
 
     final controller = ref.read(habitsControllerProvider.notifier);
     final existing = widget.habit;
     final preview = _preview;
 
+    final bool saved;
     if (existing == null) {
       final created = await controller.createHabit(
         HabitDraft(
@@ -134,41 +162,47 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
           excludedDates: preview.excludedDates,
         ),
       );
-      if (!mounted) return;
-      if (created == null) {
-        setState(() => _saving = false);
-        return;
-      }
+      saved = created != null;
+    } else {
+      saved = await controller.saveHabit(
+        existing.copyWith(
+          name: preview.name,
+          icon: () => preview.icon,
+          colorValue: preview.colorValue,
+          goalType: preview.goalType,
+          // A period target and a category link only mean anything on a
+          // duration goal; switching away from one takes both with it rather
+          // than leaving settings nothing reads.
+          goalPeriod: _goalType == HabitGoalType.time
+              ? preview.goalPeriod
+              : HabitGoalPeriod.day,
+          targetCount: preview.targetCount,
+          targetSeconds: preview.targetSeconds,
+          categoryId: () =>
+              _goalType == HabitGoalType.time ? preview.categoryId : null,
+          scheduleType: preview.scheduleType,
+          weekdays: preview.weekdays,
+          weekInterval: preview.weekInterval,
+          intervalDays: preview.intervalDays,
+          intervalFromLastDone: preview.intervalFromLastDone,
+          timesPerPeriod: preview.timesPerPeriod,
+        ),
+      );
+    }
+    _close(saved);
+  }
+
+  /// Leaves once the change is recorded, and otherwise says why it was not.
+  void _close(bool saved) {
+    if (!mounted) return;
+    if (saved) {
       Navigator.of(context).pop(true);
       return;
     }
-
-    await controller.saveHabit(
-      existing.copyWith(
-        name: preview.name,
-        icon: () => preview.icon,
-        colorValue: preview.colorValue,
-        goalType: preview.goalType,
-        // A period target and a category link only mean anything on a duration
-        // goal; switching away from one takes both with it rather than leaving
-        // settings nothing reads.
-        goalPeriod: _goalType == HabitGoalType.time
-            ? preview.goalPeriod
-            : HabitGoalPeriod.day,
-        targetCount: preview.targetCount,
-        targetSeconds: preview.targetSeconds,
-        categoryId: () =>
-            _goalType == HabitGoalType.time ? preview.categoryId : null,
-        scheduleType: preview.scheduleType,
-        weekdays: preview.weekdays,
-        weekInterval: preview.weekInterval,
-        intervalDays: preview.intervalDays,
-        intervalFromLastDone: preview.intervalFromLastDone,
-        timesPerPeriod: preview.timesPerPeriod,
-      ),
-    );
-    if (!mounted) return;
-    Navigator.of(context).pop(true);
+    setState(() {
+      _saving = false;
+      _error = ref.read(habitsControllerProvider).error;
+    });
   }
 
   Future<void> _archive() async {
@@ -179,8 +213,7 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
       builder: (context) => AlertDialog(
         title: Text('Archive ${habit.name}?'),
         content: const Text(
-          'It stops appearing on Today. Everything you have already logged '
-          'against it is kept.',
+          'It stops appearing on Today. What you logged is kept.',
         ),
         actions: [
           TextButton(
@@ -195,9 +228,10 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    await ref.read(habitsControllerProvider.notifier).archiveHabit(habit.id);
-    if (!mounted) return;
-    Navigator.of(context).pop(true);
+    setState(() => _saving = true);
+    _close(
+      await ref.read(habitsControllerProvider.notifier).archiveHabit(habit.id),
+    );
   }
 
   @override
@@ -205,115 +239,96 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
     final theme = Theme.of(context);
     final weekStartsOn = ref.watch(habitsControllerProvider).weekStartsOn;
 
-    return SafeArea(
-      top: false,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(
-          LuqaSpacing.lg,
-          0,
-          LuqaSpacing.lg,
-          LuqaSpacing.lg,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                HabitGlyph(habit: _preview),
-                const SizedBox(width: LuqaSpacing.md),
-                Expanded(
-                  child: Text(
-                    _isEdit ? 'Edit habit' : 'New habit',
-                    style: theme.textTheme.titleLarge,
-                  ),
+    return LuqaFormSheet(
+      title: _isEdit ? 'Edit habit' : 'New habit',
+      actionLabel: _isEdit ? 'Save habit' : 'Add habit',
+      onAction: _canSave ? _save : null,
+      isDirty: _fields != _opened,
+      isBusy: _saving,
+      error: _error,
+      secondary: _isEdit
+          ? IconButton(
+              key: const ValueKey('habit-archive'),
+              tooltip: 'Archive habit',
+              onPressed: _saving ? null : _archive,
+              icon: const Icon(Icons.archive_outlined, size: 20),
+            )
+          : null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              HabitGlyph(habit: _preview, size: 48),
+              const SizedBox(width: LuqaSpacing.md),
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('habit-name'),
+                  controller: _name,
+                  autofocus: !_isEdit,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(labelText: 'Name'),
+                  onChanged: (_) => setState(() {}),
                 ),
-                if (_isEdit)
-                  IconButton(
-                    key: const ValueKey('habit-archive'),
-                    tooltip: 'Archive habit',
-                    onPressed: _archive,
-                    icon: const Icon(Icons.archive_outlined, size: 20),
-                  ),
-              ],
-            ),
-            const SizedBox(height: LuqaSpacing.lg),
-            TextField(
-              key: const ValueKey('habit-name'),
-              controller: _name,
-              autofocus: !_isEdit,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(
-                labelText: 'Name',
-                hintText: 'Read, stretch, no phone after 22:00',
               ),
-              onChanged: (_) => setState(() {}),
-            ),
+            ],
+          ),
 
-            const SizedBox(height: LuqaSpacing.xl),
-            const FieldLabel('Goal'),
-            const SizedBox(height: LuqaSpacing.sm),
-            HabitSegmented<HabitGoalType>(
-              values: HabitGoalType.values,
-              selected: _goalType,
-              labelOf: (value) => switch (value) {
-                HabitGoalType.task => 'Done',
-                HabitGoalType.count => 'Count',
-                HabitGoalType.time => 'Time',
-              },
-              onChanged: (value) => setState(() => _goalType = value),
-            ),
-            ..._goalFields(),
+          const SizedBox(height: LuqaSpacing.xl),
+          const FieldLabel('Goal'),
+          const SizedBox(height: LuqaSpacing.sm),
+          LuqaSegments<HabitGoalType>.from(
+            values: HabitGoalType.values,
+            selected: _goalType,
+            labelOf: (value) => switch (value) {
+              HabitGoalType.task => 'Done',
+              HabitGoalType.count => 'Count',
+              HabitGoalType.time => 'Time',
+            },
+            onChanged: (value) => setState(() => _goalType = value),
+          ),
+          ..._goalFields(),
 
-            const SizedBox(height: LuqaSpacing.xl),
-            const FieldLabel('Repeats'),
-            const SizedBox(height: LuqaSpacing.sm),
-            HabitSegmented<HabitScheduleType>(
-              values: const [
-                HabitScheduleType.daily,
-                HabitScheduleType.weekdays,
-                HabitScheduleType.interval,
-                HabitScheduleType.timesPerWeek,
-              ],
-              selected: _visibleSchedule,
-              labelOf: (value) => switch (value) {
-                HabitScheduleType.daily => 'Daily',
-                HabitScheduleType.weekdays => 'Days',
-                HabitScheduleType.interval => 'Every N',
-                _ => 'Quota',
-              },
-              onChanged: (value) => setState(() => _scheduleType = value),
-            ),
-            ..._scheduleFields(weekStartsOn),
+          const SizedBox(height: LuqaSpacing.xl),
+          const FieldLabel('Repeats'),
+          const SizedBox(height: LuqaSpacing.sm),
+          LuqaSegments<HabitScheduleType>.from(
+            values: const [
+              HabitScheduleType.daily,
+              HabitScheduleType.weekdays,
+              HabitScheduleType.interval,
+              HabitScheduleType.timesPerWeek,
+            ],
+            selected: _visibleSchedule,
+            labelOf: (value) => switch (value) {
+              HabitScheduleType.daily => 'Every day',
+              HabitScheduleType.weekdays => 'Set days',
+              HabitScheduleType.interval => 'Interval',
+              _ => 'Times a $_quotaPeriod',
+            },
+            onChanged: (value) => setState(() => _scheduleType = value),
+          ),
+          ..._scheduleFields(weekStartsOn),
 
-            const SizedBox(height: LuqaSpacing.lg),
+          // "Every day" would only repeat the choice made just above.
+          if (_scheduleType != HabitScheduleType.daily) ...[
+            const SizedBox(height: LuqaSpacing.md),
             Text(
               scheduleSummary(_preview),
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
-
-            const SizedBox(height: LuqaSpacing.xl),
-            const FieldLabel('Looks like'),
-            const SizedBox(height: LuqaSpacing.sm),
-            HabitAppearancePicker(
-              icon: _icon,
-              colorValue: _colorValue,
-              onIconChanged: (value) => setState(() => _icon = value),
-              onColorChanged: (value) => setState(() => _colorValue = value),
-            ),
-
-            const SizedBox(height: LuqaSpacing.xl),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                key: const ValueKey('habit-save'),
-                onPressed: _canSave && !_saving ? _save : null,
-                child: Text(_isEdit ? 'Save habit' : 'Add habit'),
-              ),
-            ),
           ],
-        ),
+
+          const SizedBox(height: LuqaSpacing.xl),
+          HabitAppearancePicker(
+            icon: _icon,
+            colorValue: _colorValue,
+            onIconChanged: (value) => setState(() => _icon = value),
+            onColorChanged: (value) => setState(() => _colorValue = value),
+          ),
+        ],
       ),
     );
   }
@@ -323,6 +338,12 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
   HabitScheduleType get _visibleSchedule => _scheduleType.isPeriodQuota
       ? HabitScheduleType.timesPerWeek
       : _scheduleType;
+
+  String get _quotaPeriod => switch (_scheduleType) {
+    HabitScheduleType.timesPerMonth => 'month',
+    HabitScheduleType.timesPerYear => 'year',
+    _ => 'week',
+  };
 
   List<Widget> _goalFields() {
     switch (_goalType) {
@@ -352,7 +373,7 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
             onChanged: (value) => setState(() => _targetMinutes = value),
           ),
           const SizedBox(height: LuqaSpacing.md),
-          HabitSegmented<HabitGoalPeriod>(
+          LuqaSegments<HabitGoalPeriod>.from(
             values: HabitGoalPeriod.values,
             selected: _goalPeriod,
             labelOf: (value) => switch (value) {
@@ -413,7 +434,7 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
           // the same thing whichever end it is counted from.
           if (_intervalDays > 1) ...[
             const SizedBox(height: LuqaSpacing.md),
-            HabitSegmented<bool>(
+            LuqaSegments<bool>.from(
               values: const [false, true],
               selected: _intervalFromLastDone,
               labelOf: (rolling) =>
@@ -437,7 +458,7 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
       case HabitScheduleType.timesPerYear:
         return [
           const SizedBox(height: LuqaSpacing.md),
-          HabitSegmented<HabitScheduleType>(
+          LuqaSegments<HabitScheduleType>.from(
             values: const [
               HabitScheduleType.timesPerWeek,
               HabitScheduleType.timesPerMonth,
@@ -454,12 +475,7 @@ class _HabitEditorSheetState extends ConsumerState<_HabitEditorSheet> {
           const SizedBox(height: LuqaSpacing.md),
           HabitStepper(
             value: _timesPerPeriod,
-            label:
-                '$_timesPerPeriod× ${switch (_scheduleType) {
-                  HabitScheduleType.timesPerMonth => 'a month',
-                  HabitScheduleType.timesPerYear => 'a year',
-                  _ => 'a week',
-                }}',
+            label: '$_timesPerPeriod× a $_quotaPeriod',
             max: 366,
             onChanged: (value) => setState(() => _timesPerPeriod = value),
           ),
@@ -480,7 +496,7 @@ class _Hint extends StatelessWidget {
     return Text(
       text,
       style: theme.textTheme.bodyMedium?.copyWith(
-        fontSize: 12,
+        fontSize: 13,
         color: theme.colorScheme.onSurfaceVariant,
       ),
     );
@@ -526,9 +542,9 @@ class _CategoryLink extends ConsumerWidget {
           ),
         if (categories.isEmpty)
           Text(
-            'Categories you track time against will show up here.',
+            'Your time categories show up here.',
             style: theme.textTheme.bodyMedium?.copyWith(
-              fontSize: 12,
+              fontSize: 13,
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
@@ -560,16 +576,17 @@ class _CategoryChip extends StatelessWidget {
       label: label,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(LuqaRadii.control),
+        borderRadius: BorderRadius.circular(LuqaRadii.compact),
         child: Container(
-          constraints: const BoxConstraints(minHeight: 40),
+          constraints: const BoxConstraints(minHeight: 48),
           padding: const EdgeInsets.symmetric(horizontal: LuqaSpacing.md),
           decoration: BoxDecoration(
             color: selected ? palette.raised : Colors.transparent,
             border: Border.all(
-              color: selected ? theme.colorScheme.primary : palette.border,
+              color: selected ? theme.colorScheme.onSurface : palette.border,
+              width: selected ? 2 : 1,
             ),
-            borderRadius: BorderRadius.circular(LuqaRadii.control),
+            borderRadius: BorderRadius.circular(LuqaRadii.compact),
           ),
           child: ExcludeSemantics(
             child: Row(
@@ -586,7 +603,11 @@ class _CategoryChip extends StatelessWidget {
                   ),
                   const SizedBox(width: LuqaSpacing.sm),
                 ],
-                Text(label, style: theme.textTheme.labelMedium),
+                Flexible(child: Text(label, style: theme.textTheme.labelLarge)),
+                if (selected) ...[
+                  const SizedBox(width: LuqaSpacing.sm),
+                  const Icon(Icons.check_rounded, size: 16),
+                ],
               ],
             ),
           ),

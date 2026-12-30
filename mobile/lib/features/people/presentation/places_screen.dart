@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:luqa/design_system/luqa_section_header.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/people/application/people_controller.dart';
+import 'package:luqa/features/people/application/shared_time_provider.dart';
+import 'package:luqa/features/people/domain/calendar_days.dart';
 import 'package:luqa/features/people/domain/people_math.dart';
 import 'package:luqa/features/people/domain/person.dart';
 import 'package:luqa/features/people/presentation/widgets/people_map.dart';
@@ -67,40 +70,43 @@ class _PlacesViewState extends ConsumerState<PlacesView> {
         if (city.isMappable) city,
     ];
 
+    // The toggle sits on the content rather than in an app bar, because this
+    // view has to work inside the People tab, which has no app bar.
+    final toggle = TextButton.icon(
+      key: const ValueKey('places-view-toggle'),
+      onPressed: () => setState(() => _mapView = !_mapView),
+      icon: Icon(
+        _mapView ? Icons.format_list_bulleted_rounded : Icons.map_outlined,
+        size: 18,
+      ),
+      label: Text(_mapView ? 'List' : 'Map'),
+    );
+
+    if (!_mapView) {
+      return _CityList(
+        cities: cities,
+        withoutPlace: withoutPlace,
+        now: now,
+        // The same answer the roster and their own page give, so a shared
+        // bill or a tagged dinner counts here too.
+        lastSeen: ref.watch(lastSeenProvider),
+        theme: theme,
+        toggle: toggle,
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // The toggle sits on the content rather than in an app bar, because
-        // this view has to work inside the People tab, which has no app bar.
         Padding(
-          padding: const EdgeInsets.only(right: LuqaSpacing.sm),
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              key: const ValueKey('places-view-toggle'),
-              onPressed: () => setState(() => _mapView = !_mapView),
-              icon: Icon(
-                _mapView
-                    ? Icons.format_list_bulleted_rounded
-                    : Icons.map_outlined,
-                size: 18,
-              ),
-              label: Text(_mapView ? 'List' : 'Map'),
-            ),
-          ),
+          padding: const EdgeInsets.only(right: LuqaSpacing.xs),
+          child: Align(alignment: Alignment.centerRight, child: toggle),
         ),
         Expanded(
-          child: _mapView
-              ? _MapView(
-                  cities: mappable,
-                  unpinned: cities.length - mappable.length,
-                )
-              : _CityList(
-                  cities: cities,
-                  withoutPlace: withoutPlace,
-                  now: now,
-                  theme: theme,
-                ),
+          child: _MapView(
+            cities: mappable,
+            unpinned: cities.length - mappable.length,
+          ),
         ),
       ],
     );
@@ -179,6 +185,7 @@ class _MapView extends StatelessWidget {
   void _showCity(BuildContext context, PeopleInCity city) {
     showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       useSafeArea: true,
       builder: (context) => SafeArea(
         top: false,
@@ -214,25 +221,32 @@ class _CityList extends StatelessWidget {
     required this.cities,
     required this.withoutPlace,
     required this.now,
+    required this.lastSeen,
     required this.theme,
+    required this.toggle,
   });
 
   final List<PeopleInCity> cities;
   final List<Person> withoutPlace;
   final DateTime now;
+  final DateTime? Function(Person) lastSeen;
   final ThemeData theme;
+
+  /// The way to the map, at the end of the first heading.
+  final Widget toggle;
 
   @override
   Widget build(BuildContext context) {
     return ListView(
       padding: EdgeInsets.fromLTRB(
         LuqaSpacing.lg,
-        LuqaSpacing.sm,
+        0,
         LuqaSpacing.lg,
         LuqaSpacing.section + MediaQuery.paddingOf(context).bottom,
       ),
       children: [
-        if (cities.isEmpty)
+        if (cities.isEmpty) ...[
+          Align(alignment: Alignment.centerRight, child: toggle),
           Text(
             'No cities on file yet. Add one to a person and they will turn '
             'up here when you are in town.',
@@ -240,44 +254,41 @@ class _CityList extends StatelessWidget {
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
-        for (final city in cities) ...[
-          Padding(
-            padding: const EdgeInsets.only(
-              top: LuqaSpacing.lg,
-              bottom: LuqaSpacing.xs,
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(city.label, style: theme.textTheme.titleMedium),
+        ],
+        for (final (index, city) in cities.indexed) ...[
+          Row(
+            children: [
+              Expanded(
+                child: LuqaSectionHeader(
+                  city.label,
+                  detail: '${city.people.length}',
                 ),
-                Text(
-                  '${city.people.length}',
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
+              ),
+              if (index == 0) toggle,
+            ],
           ),
-          for (final person in city.people)
-            PersonRow(
-              key: ValueKey('city-${city.key}-${person.id}'),
-              person: person,
-              detail: _reasonToVisit(person, now),
-              onTap: () => context.push('/people/${person.id}'),
-            ),
+          ...dividedRows([
+            for (final person in city.people)
+              PersonRow(
+                key: ValueKey('city-${city.key}-${person.id}'),
+                person: person,
+                detail: _reasonToVisit(lastSeen(person), now),
+                onTap: () => context.push('/people/${person.id}'),
+              ),
+          ]),
+          const SizedBox(height: LuqaSpacing.md),
         ],
         if (withoutPlace.isNotEmpty) ...[
-          const SizedBox(height: LuqaSpacing.section),
-          Text('No city yet', style: theme.textTheme.titleMedium),
-          const SizedBox(height: LuqaSpacing.sm),
-          for (final person in withoutPlace)
-            PersonRow(
-              key: ValueKey('placeless-${person.id}'),
-              person: person,
-              onTap: () => context.push('/people/${person.id}'),
-            ),
+          const SizedBox(height: LuqaSpacing.md),
+          const LuqaSectionHeader('No city yet'),
+          ...dividedRows([
+            for (final person in withoutPlace)
+              PersonRow(
+                key: ValueKey('placeless-${person.id}'),
+                person: person,
+                onTap: () => context.push('/people/${person.id}'),
+              ),
+          ]),
         ],
       ],
     );
@@ -285,15 +296,14 @@ class _CityList extends StatelessWidget {
 
   /// What makes them worth calling while you are in town: how long it has
   /// been. Somebody you saw last week is not who this screen is for.
-  String? _reasonToVisit(Person person, DateTime now) {
-    final seen = person.lastSeenAt;
+  String? _reasonToVisit(DateTime? seen, DateTime now) {
     if (seen == null) return null;
-    final days = DateTime(
-      now.year,
-      now.month,
-      now.day,
-    ).difference(DateTime(seen.year, seen.month, seen.day)).inDays;
-    return '${describeElapsed(days)} since you saw them';
+    final days = calendarDaysBetween(seen, now);
+    return switch (days) {
+      <= 0 => 'You saw them today',
+      1 => 'You saw them yesterday',
+      _ => '${describeElapsed(days)} since you saw them',
+    };
   }
 }
 

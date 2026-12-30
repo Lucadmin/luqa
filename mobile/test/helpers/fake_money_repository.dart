@@ -200,6 +200,172 @@ class FakeMoneyRepository implements MoneyRepository {
     );
   }
 
+  /// A fuller year for the screenshots: money out in both directions, bills
+  /// across three months, a treat and a payback. No emoji, which the test font
+  /// cannot draw. [oneWay] leaves nothing owed by the user.
+  factory FakeMoneyRepository.history({bool oneWay = false}) {
+    Person person(String id, String name, int color, int order) => Person(
+      id: id,
+      name: name,
+      colorValue: color,
+      emoji: null,
+      defaultPercent: null,
+      order: order,
+      archived: false,
+    );
+    final mira = person('mira', 'Mira', 0xFF2563EB, 0);
+    final jonas = person('jonas', 'Jonas', 0xFF0F766E, 1);
+    final sara = person('sara', 'Sara', 0xFFBE185D, 2);
+    final theo = person('theo', 'Theo', 0xFFB45309, 3);
+
+    Expense bill(
+      String id,
+      String description,
+      int amount,
+      String dateKey, {
+      required Map<String, int> shares,
+      String? paidBy,
+      Set<String> gifted = const {},
+    }) => Expense(
+      id: id,
+      description: description,
+      amountCents: amount,
+      dateKey: dateKey,
+      paidByPersonId: paidBy,
+      groupId: null,
+      splitMode: SplitMode.equal,
+      myShareCents: amount - shares.values.fold(0, (a, b) => a + b),
+      notes: '',
+      shares: [
+        for (final entry in shares.entries)
+          ExpenseShare(
+            personId: entry.key,
+            amountCents: entry.value,
+            percentBp: null,
+            gifted: gifted.contains(entry.key),
+          ),
+      ],
+      createdAt: DateTime.parse(dateKey),
+    );
+
+    final dinner = bill(
+      'dinner',
+      'Dinner',
+      9000,
+      '2026-08-26',
+      shares: {'mira': 3000, 'jonas': 3000},
+    );
+    final taxi = bill(
+      'taxi',
+      'Taxi home',
+      2400,
+      '2026-08-24',
+      paidBy: oneWay ? null : 'jonas',
+      shares: {'jonas': 1200},
+    );
+    final cinema = bill(
+      'cinema',
+      'Cinema',
+      3000,
+      '2026-07-18',
+      shares: {'mira': 1500},
+      gifted: {'mira'},
+    );
+    final groceries = bill(
+      'groceries',
+      'Groceries for the weekend',
+      6840,
+      '2026-07-03',
+      shares: {'mira': 1710, 'jonas': 1710, 'theo': 1710},
+    );
+    final cabin = bill(
+      'cabin',
+      'Cabin deposit',
+      24000,
+      '2025-12-12',
+      paidBy: oneWay ? null : 'theo',
+      shares: {'theo': 12000},
+    );
+
+    PersonBalance standing(Person who, int cents, {int covered = 0}) =>
+        PersonBalance(
+          person: who,
+          balanceCents: cents,
+          coveredCents: covered,
+          lastActivity: '2026-08-20',
+        );
+    final people = [
+      standing(mira, 4250, covered: 1500),
+      standing(jonas, oneWay ? 1800 : -1200),
+      standing(theo, oneWay ? 1710 : -2400),
+      standing(sara, 0),
+    ];
+
+    LedgerItem of(Expense expense, {required int delta, bool gifted = false}) =>
+        LedgerItem(
+          id: expense.id,
+          dateKey: expense.dateKey,
+          title: expense.title,
+          deltaCents: delta,
+          shareCents: expense.shares.first.amountCents,
+          gifted: gifted,
+          amountCents: expense.amountCents,
+          paidByPersonId: expense.paidByPersonId,
+          direction: null,
+          expense: expense,
+          createdAt: expense.createdAt,
+        );
+
+    return FakeMoneyRepository(
+      overview: MoneyOverview(
+        currency: 'EUR',
+        people: people,
+        groups: const [
+          PersonGroup(
+            id: 'flat',
+            name: 'The flat',
+            colorValue: 0xFF15803D,
+            emoji: null,
+            order: 0,
+            archived: false,
+            memberIds: ['mira', 'jonas'],
+          ),
+        ],
+        owedToYouCents: oneWay ? 7760 : 4250,
+        youOweCents: oneWay ? 0 : 3600,
+        coveredCents: 1500,
+      ),
+      expenses: [dinner, taxi, cinema, groceries, cabin],
+      ledgers: {
+        'mira': PersonLedger(
+          person: mira,
+          currency: 'EUR',
+          balanceCents: 4250,
+          coveredCents: 1500,
+          coveredThisYearCents: 1500,
+          items: [
+            of(dinner, delta: 3000),
+            LedgerItem(
+              id: 'payback',
+              dateKey: '2026-08-02',
+              title: 'Cash at the station',
+              deltaCents: -2000,
+              shareCents: 2000,
+              gifted: false,
+              amountCents: null,
+              paidByPersonId: null,
+              direction: SettlementDirection.toMe,
+              expense: null,
+              createdAt: DateTime(2026, 8, 2),
+            ),
+            of(cinema, delta: 0, gifted: true),
+            of(groceries, delta: 1710),
+          ],
+        ),
+      },
+    );
+  }
+
   MoneyOverview overview;
   final List<Expense> expenses;
   final Map<String, PersonLedger> ledgers;
@@ -209,6 +375,7 @@ class FakeMoneyRepository implements MoneyRepository {
   final List<PersonWrite> savedPeople = [];
   final List<GroupWrite> savedGroups = [];
   final List<String> deletedExpenses = [];
+  final List<String> deletedSettlements = [];
 
   /// Set to make every call fail, which is what "no signal" looks like here.
   Object? failure;
@@ -462,5 +629,29 @@ class FakeMoneyRepository implements MoneyRepository {
   @override
   Future<void> deleteSettlement(String id) async {
     _guard();
+    deletedSettlements.add(id);
+    for (final MapEntry(key: personId, value: ledger) in [...ledgers.entries]) {
+      for (final item in ledger.items) {
+        if (item.id != id || !item.isSettlement) continue;
+        final balance = ledger.balanceCents - item.deltaCents;
+        ledgers[personId] = PersonLedger(
+          person: ledger.person,
+          currency: ledger.currency,
+          balanceCents: balance,
+          coveredCents: ledger.coveredCents,
+          coveredThisYearCents: ledger.coveredThisYearCents,
+          items: [
+            for (final other in ledger.items)
+              if (other.id != id) other,
+          ],
+        );
+        overview = overview.copyWith(
+          people: [
+            for (final row in overview.people)
+              row.id == personId ? row.copyWith(balanceCents: balance) : row,
+          ],
+        );
+      }
+    }
   }
 }

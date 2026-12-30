@@ -1,5 +1,6 @@
 import 'package:luqa/features/habits/data/habits_repository.dart';
 import 'package:luqa/features/habits/domain/habit.dart';
+import 'package:luqa/features/habits/domain/habit_schedule.dart';
 
 /// A habits repository that lives entirely in memory.
 ///
@@ -22,12 +23,7 @@ class FakeHabitsRepository implements HabitsRepository {
     return FakeHabitsRepository(
       now: at,
       habits: [
-        _habit(
-          'read',
-          'Read',
-          icon: 'bookOpen',
-          order: 0,
-        ),
+        _habit('read', 'Read', icon: 'bookOpen', order: 0),
         _habit(
           'water',
           'Water',
@@ -55,6 +51,7 @@ class FakeHabitsRepository implements HabitsRepository {
         ),
       ],
       logs: [
+        ..._history(at),
         const HabitLog(
           habitId: 'water',
           date: '2026-08-27',
@@ -66,6 +63,35 @@ class FakeHabitsRepository implements HabitsRepository {
       ],
     );
   }
+
+  /// Ten weeks of uneven keeping, so a look back has something to show.
+  ///
+  /// Stops two days short of [at]: yesterday and today are left open for the
+  /// tests that tick them.
+  static List<HabitLog> _history(DateTime at) => [
+    for (var back = 2; back <= 72; back++)
+      if (DateTime(at.year, at.month, at.day - back) case final day)
+        for (final (habit, count, seconds) in [
+          ('read', back % 9 == 4 || back % 13 == 0 ? 0 : 1, 0),
+          ('water', const [4, 4, 3, 4, 2, 4, 0, 4, 4, 1, 4][back % 11], 0),
+          (
+            'focus',
+            0,
+            const [1800, 2400, 900, 1800, 0, 1800, 2100, 600][back % 8],
+          ),
+          if (day.weekday == DateTime.monday)
+            ('stretch', back % 4 == 3 ? 0 : 1, 0),
+        ])
+          if (count > 0 || seconds > 0)
+            HabitLog(
+              habitId: habit,
+              date: dateKeyOf(day),
+              count: count,
+              seconds: seconds,
+              runningSince: null,
+              completedAt: null,
+            ),
+  ];
 
   final List<Habit> _habits;
   final List<HabitLog> _logs;

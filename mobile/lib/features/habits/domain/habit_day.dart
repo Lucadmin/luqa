@@ -16,6 +16,7 @@ class HabitDayFacts {
     this.logs = const {},
     this.trackedSeconds = const {},
     this.runningCategories = const {},
+    this.runningDays = const {},
   });
 
   /// Stored progress, keyed `habitId|dateKey`.
@@ -29,8 +30,22 @@ class HabitDayFacts {
   /// The category a timer is currently running against, and since when.
   final Map<String, DateTime> runningCategories;
 
-  HabitLog? logFor(String habitId, String dateKey) =>
-      logs['$habitId|$dateKey'];
+  /// The logical day each of [runningCategories] was started on.
+  ///
+  /// A timer belongs to the day it was begun, the same as a closed block does.
+  /// Without this every day looked at while one ran would show it running, and
+  /// would finish along with today.
+  final Map<String, String> runningDays;
+
+  /// When the timer running on [categoryId] started, if it was started on a day
+  /// inside [range].
+  DateTime? runningIn(String categoryId, DateKeyRange range) {
+    final day = runningDays[categoryId];
+    if (day == null || !range.contains(day)) return null;
+    return runningCategories[categoryId];
+  }
+
+  HabitLog? logFor(String habitId, String dateKey) => logs['$habitId|$dateKey'];
 
   int trackedOn(String categoryId, String dateKey) =>
       trackedSeconds['$categoryId|$dateKey'] ?? 0;
@@ -137,7 +152,7 @@ HabitProgress _dayProgress(Habit habit, String dateKey, HabitDayFacts facts) {
     ) {
       seconds += facts.trackedOn(categoryId, key);
     }
-    runningSince = facts.runningCategories[categoryId];
+    runningSince = facts.runningIn(categoryId, range);
   } else {
     for (
       var key = range.from;
@@ -220,7 +235,7 @@ List<HabitDay> resolveHabitDay({
       count = progress.count;
       seconds = progress.seconds;
       runningSince = habit.isCategoryLinked
-          ? facts.runningCategories[habit.categoryId!]
+          ? facts.runningIn(habit.categoryId!, DateKeyRange(dateKey, dateKey))
           : facts.logFor(habit.id, dateKey)?.runningSince;
     }
 
@@ -269,6 +284,7 @@ class HabitStat {
     required this.bestStreak,
     required this.completed,
     required this.scheduled,
+    this.streakIsOpen = false,
   });
 
   final String habitId;
@@ -280,87 +296,259 @@ class HabitStat {
   /// Consecutive completions counting back from the end of the window.
   final int streak;
   final int bestStreak;
+
+  /// What was done, and what was asked for by now — in days, or in weeks and
+  /// months for a duration goal that is set for one.
+  ///
+  /// Nothing is asked for before it is over. A day or a week still under way
+  /// joins [scheduled] once it is done, or once it has been missed.
   final int completed;
   final int scheduled;
+
+  /// Nothing was missed anywhere in the window and the habit is older than it,
+  /// so [streak] is only as long as the window lets it be. The real one is at
+  /// least that.
+  final bool streakIsOpen;
 
   double get rate => scheduled == 0 ? 0 : completed / scheduled;
 }
 
+/// The period a habit is judged by, when that is not the day.
+///
+/// Three times a week is kept or missed by the week, and so is five hours a
+/// week. Asking either of them about a Tuesday can only ever produce a miss
+/// that did not happen.
+HabitScheduleType? _judgedPeriod(Habit habit) {
+  if (habit.goalType == HabitGoalType.time) {
+    switch (habit.goalPeriod) {
+      case HabitGoalPeriod.week:
+        return HabitScheduleType.timesPerWeek;
+      case HabitGoalPeriod.month:
+        return HabitScheduleType.timesPerMonth;
+      case HabitGoalPeriod.day:
+        break;
+    }
+  }
+  return habit.scheduleType.isPeriodQuota ? habit.scheduleType : null;
+}
+
+/// The first day whose rows are needed to judge [habits] from [from] onwards.
+///
+/// Earlier than [from] itself for two kinds of habit: a rolling interval
+/// decides a day from the ones before it, and a week or a month that was
+/// already under way is judged by all of it.
+String habitHistoryFrom(
+  List<Habit> habits,
+  String from, {
+  int weekStartsOn = 1,
+}) {
+  var earliest = from;
+  for (final habit in habits) {
+    final period = _judgedPeriod(habit);
+    final needed = period == null
+        ? addDaysToKey(from, -habit.rollingLookbackDays)
+        : periodRange(period, from, weekStartsOn: weekStartsOn).from;
+    if (needed.compareTo(earliest) < 0) earliest = needed;
+  }
+  return earliest;
+}
+
 /// Completion history for each habit across an inclusive window.
 ///
-/// [to] is treated as today: a day that is still pending does not break a
-/// streak, because a habit that has not been done *yet* has not been missed.
+/// [today] is the last day that can be judged, and defaults to [to]. A habit
+/// that has not been done *yet* has not been missed, so today only counts once
+/// it is done, and days still to come do not count at all.
+///
+/// [facts] have to reach back to [habitHistoryFrom], not only to [from].
 List<HabitStat> resolveHabitStats({
   required List<Habit> habits,
   required String from,
   required String to,
   required HabitDayFacts facts,
   int weekStartsOn = 1,
+  String? today,
 }) {
-  final stats = <HabitStat>[];
+  final now = today ?? to;
+  final window = DateKeyRange(from, to.compareTo(now) > 0 ? now : to);
+  return [
+    for (final habit in habits)
+      if (_judgedPeriod(habit) case final period?)
+        _periodStat(habit, period, window, now, facts, weekStartsOn)
+      else
+        _dailyStat(habit, window, now, facts, weekStartsOn),
+  ];
+}
 
-  for (final habit in habits) {
-    final fractions = <String, double>{};
-    var completed = 0;
-    var scheduled = 0;
-    var bestStreak = 0;
-    var run = 0;
-    // A rolling interval decides a day from the days before it, including the
-    // ones before the window — which is why this reads the facts rather than
-    // the fractions being built up as the loop goes.
-    final doneOn = _doneOn(habit, facts);
+/// The day a habit starts being answerable for.
+///
+/// The day it was made — or an earlier one, if the owner paged back and filled
+/// it in, since that is a claim about when it began. A habit read from tracked
+/// time makes no such claim: its category may be years older than the wish to
+/// spend two hours a day on it.
+String _answerableFrom(Habit habit, DateKeyRange window, HabitDayFacts facts) {
+  final created = dateKeyOf(habit.createdAt);
+  if (habit.isCategoryLinked) return created;
+  for (
+    var key = window.from;
+    key.compareTo(created) < 0 && key.compareTo(window.to) <= 0;
+    key = addDaysToKey(key, 1)
+  ) {
+    if (goalFraction(habit, _dayProgress(habit, key, facts)) > 0) return key;
+  }
+  return created;
+}
 
-    final days = <String>[];
+HabitStat _dailyStat(
+  Habit habit,
+  DateKeyRange window,
+  String today,
+  HabitDayFacts facts,
+  int weekStartsOn,
+) {
+  final fractions = <String, double>{};
+  final answerable = _answerableFrom(habit, window, facts);
+  var completed = 0;
+  var scheduled = 0;
+  var bestStreak = 0;
+  var run = 0;
+  // A rolling interval decides a day from the days before it, including the
+  // ones before the window — which is why this reads the facts rather than
+  // the fractions being built up as the loop goes.
+  final doneOn = _doneOn(habit, facts);
+
+  for (
+    var key = answerable.compareTo(window.from) > 0 ? answerable : window.from;
+    key.compareTo(window.to) <= 0;
+    key = addDaysToKey(key, 1)
+  ) {
+    if (!isScheduledOn(
+      habit,
+      key,
+      weekStartsOn: weekStartsOn,
+      doneOn: doneOn,
+    )) {
+      continue;
+    }
+    final fraction = goalFraction(habit, _dayProgress(habit, key, facts));
+    fractions[key] = fraction;
+    if (fraction >= 1) {
+      scheduled++;
+      completed++;
+      run++;
+      if (run > bestStreak) bestStreak = run;
+    } else if (key != today) {
+      scheduled++;
+      run = 0;
+    }
+  }
+
+  return HabitStat(
+    habitId: habit.id,
+    fractions: fractions,
+    streak: run,
+    bestStreak: bestStreak,
+    completed: completed,
+    scheduled: scheduled,
+    streakIsOpen:
+        completed > 0 &&
+        completed == scheduled &&
+        answerable.compareTo(window.from) < 0,
+  );
+}
+
+/// The same for a habit that is kept by the week, the month or the year.
+///
+/// A period is judged in the window it ends in, by all of it. One still under
+/// way — or one the habit was made in the middle of — is only ever credited
+/// with what was done: there was, or is, no whole period to fall short of.
+HabitStat _periodStat(
+  Habit habit,
+  HabitScheduleType period,
+  DateKeyRange window,
+  String today,
+  HabitDayFacts facts,
+  int weekStartsOn,
+) {
+  final fractions = <String, double>{};
+  final created = dateKeyOf(habit.createdAt);
+  final isTotal =
+      habit.goalType == HabitGoalType.time &&
+      habit.goalPeriod != HabitGoalPeriod.day;
+  var completed = 0;
+  var scheduled = 0;
+  var bestStreak = 0;
+  var run = 0;
+  var missed = false;
+
+  var range = periodRange(period, window.from, weekStartsOn: weekStartsOn);
+  while (range.from.compareTo(window.to) <= 0) {
+    final isOver =
+        range.to.compareTo(today) < 0 && range.to.compareTo(window.to) <= 0;
+    final last = range.to.compareTo(window.to) > 0 ? window.to : range.to;
+
+    var days = 0;
+    var daysInWindow = 0;
+    var seconds = 0;
+    String? reachedOn;
     for (
-      var key = from;
-      key.compareTo(to) <= 0;
+      var key = range.from;
+      key.compareTo(last) <= 0;
       key = addDaysToKey(key, 1)
     ) {
-      if (!isScheduledOn(
-        habit,
-        key,
-        weekStartsOn: weekStartsOn,
-        doneOn: doneOn,
-      )) {
-        continue;
-      }
-      days.add(key);
-      final fraction = goalFraction(habit, _dayProgress(habit, key, facts));
-      fractions[key] = fraction;
-      scheduled++;
-      if (fraction >= 1) {
-        completed++;
-        run++;
-        if (run > bestStreak) bestStreak = run;
-      } else {
-        run = 0;
+      final progress = _dayProgress(habit, key, facts);
+      final fraction = goalFraction(habit, progress);
+      final inWindow = window.contains(key);
+      // Only days something happened on. An idle day inside a week that went
+      // to plan was never asked for, so it is a gap rather than a miss.
+      if (inWindow && fraction > 0) fractions[key] = fraction;
+      if (isTotal) {
+        seconds += progress.seconds;
+        if (reachedOn == null &&
+            isGoalMet(habit, HabitProgress(count: 0, seconds: seconds))) {
+          reachedOn = key;
+        }
+      } else if (fraction >= 1) {
+        days++;
+        if (inWindow) daysInWindow++;
       }
     }
-
-    var streak = 0;
-    var allowPending = true;
-    for (final key in days.reversed) {
-      if ((fractions[key] ?? 0) >= 1) {
-        streak++;
-      } else if (key == to && allowPending) {
-        // Today is not done yet rather than missed.
-        allowPending = false;
-      } else {
-        break;
-      }
+    if (isTotal && reachedOn != null) {
+      days = 1;
+      daysInWindow = window.contains(reachedOn) ? 1 : 0;
     }
 
-    stats.add(
-      HabitStat(
-        habitId: habit.id,
-        fractions: fractions,
-        streak: streak,
-        bestStreak: bestStreak,
-        completed: completed,
-        scheduled: scheduled,
-      ),
+    final done = isOver ? days : daysInWindow;
+    // A quota counts days, so it can never ask for more than there are.
+    final length = daysBetweenKeys(range.from, range.to) + 1;
+    final quota = isTotal ? 1 : habit.timesPerPeriod.clamp(1, length);
+    final credited = done > quota ? quota : done;
+    final isWhole = created.compareTo(range.from) <= 0;
+    completed += credited;
+    if (isOver && isWhole && done < quota) {
+      scheduled += quota;
+      missed = true;
+      run = 0;
+    } else {
+      scheduled += credited;
+      run += done;
+      if (run > bestStreak) bestStreak = run;
+    }
+
+    range = periodRange(
+      period,
+      addDaysToKey(range.to, 1),
+      weekStartsOn: weekStartsOn,
     );
   }
 
-  return stats;
+  return HabitStat(
+    habitId: habit.id,
+    fractions: fractions,
+    streak: run,
+    bestStreak: bestStreak,
+    completed: completed,
+    scheduled: scheduled,
+    streakIsOpen:
+        !missed && completed > 0 && created.compareTo(window.from) < 0,
+  );
 }

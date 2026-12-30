@@ -6,6 +6,7 @@ import 'package:luqa/features/today/domain/sleep_entry.dart';
 import 'package:luqa/features/today/domain/time_entry.dart';
 import 'package:luqa/features/today/domain/timeline_geometry.dart';
 import 'package:luqa/features/today/presentation/today_formatters.dart';
+import 'package:luqa/features/today/presentation/widgets/pinned_in_block.dart';
 import 'package:luqa/features/today/presentation/widgets/timeline_metrics.dart';
 
 /// One calendar day, midnight to midnight, drawn at its own offset inside the
@@ -26,8 +27,12 @@ class TimelineDayPane extends StatelessWidget {
     required this.onOpenSleep,
     required this.onFillGap,
     required this.showEmptyHint,
+    this.composing,
     super.key,
   });
+
+  /// Start and end of the block being composed, which covers what is under it.
+  final ({DateTime start, DateTime end})? composing;
 
   final DateTime day;
   final TimelineMetrics metrics;
@@ -53,13 +58,23 @@ class TimelineDayPane extends StatelessWidget {
   /// First run: the grid says what it is for, once, on today.
   final bool showEmptyHint;
 
+  /// Whether the block being composed lies across the middle of [gap], where
+  /// its label would show through the draft.
+  bool _underDraft(TimelineGap gap, DateTime dayStart) {
+    final draft = composing;
+    if (draft == null) return false;
+    final middle = (gap.startMin + gap.endMin) / 2;
+    return minutesOnDay(draft.start, dayStart) < middle + 15 &&
+        minutesOnDay(draft.end, dayStart) > middle - 15;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final palette = LuqaPalette.of(context);
     final dayStart = startOfDay(day);
     final isToday = dayNumber(day) == dayNumber(now);
-    final nowMinutes = now.difference(dayStart).inSeconds / 60;
+    final nowMinutes = minutesOnDay(now, dayStart);
 
     final laidOut = layOutEntries(entries, dayStart, now);
     final sleepBands = layOutSleep(sleep, dayStart);
@@ -72,7 +87,11 @@ class TimelineDayPane extends StatelessWidget {
         children: [
           _DayBoundary(day: day, isToday: isToday, metrics: metrics),
           for (var hour = 1; hour < 24; hour++)
-            _HourRule(hour: hour, metrics: metrics),
+            _HourRule(
+              hour: hour,
+              metrics: metrics,
+              underNow: isToday && (nowMinutes - hour * 60).abs() < 15,
+            ),
           for (final band in sleepBands)
             _SleepBand(
               band: band,
@@ -80,14 +99,15 @@ class TimelineDayPane extends StatelessWidget {
               onTap: () => onOpenSleep(band.entry),
             ),
           for (final gap in gaps)
-            _GapAffordance(
-              gap: gap,
-              metrics: metrics,
-              onFill: () => onFillGap(
-                minutesToDate(day, gap.startMin),
-                minutesToDate(day, gap.endMin),
+            if (!_underDraft(gap, dayStart))
+              _GapAffordance(
+                gap: gap,
+                metrics: metrics,
+                onFill: () => onFillGap(
+                  minutesToDate(day, gap.startMin),
+                  minutesToDate(day, gap.endMin),
+                ),
               ),
-            ),
           for (final item in laidOut)
             if (item.entry.id != hiddenEntryId)
               _EntryBlock(
@@ -107,7 +127,7 @@ class TimelineDayPane extends StatelessWidget {
               top: metrics.yForMinutes(11 * 60),
               child: IgnorePointer(
                 child: Text(
-                  'Tap anywhere on the grid to log a block of time',
+                  'Tap the grid to log time',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
@@ -171,31 +191,37 @@ class _DayBoundary extends StatelessWidget {
             ),
             child: SizedBox(
               width: TimelineMetrics.gutter - 12,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    shortWeekday(day).toUpperCase(),
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      fontSize: 10,
-                      height: 1.1,
-                      letterSpacing: 0.4,
-                      fontWeight: FontWeight.w700,
-                      color: isToday ? accent : theme.colorScheme.onSurface,
+              child: MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      shortWeekday(day),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontSize: 12,
+                        height: 1.2,
+                        letterSpacing: 0,
+                        fontWeight: FontWeight.w700,
+                        color: isToday ? accent : theme.colorScheme.onSurface,
+                      ),
                     ),
-                  ),
-                  Text(
-                    shortDate(day),
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      fontSize: 10,
-                      height: 1.3,
-                      fontWeight: FontWeight.w500,
-                      color: isToday
-                          ? accent.withValues(alpha: 0.8)
-                          : theme.colorScheme.onSurfaceVariant,
+                    Text(
+                      shortDate(day),
+                      maxLines: 1,
+                      softWrap: false,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontSize: 11,
+                        height: 1.3,
+                        letterSpacing: 0,
+                        fontWeight: FontWeight.w500,
+                        color: isToday
+                            ? accent
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -206,10 +232,19 @@ class _DayBoundary extends StatelessWidget {
 }
 
 class _HourRule extends StatelessWidget {
-  const _HourRule({required this.hour, required this.metrics});
+  const _HourRule({
+    required this.hour,
+    required this.metrics,
+    required this.underNow,
+  });
 
   final int hour;
   final TimelineMetrics metrics;
+
+  /// Whether the now-line's time sits on top of this hour's label.
+  final bool underNow;
+
+  static const _labelHeight = 18.0;
 
   @override
   Widget build(BuildContext context) {
@@ -217,40 +252,52 @@ class _HourRule extends StatelessWidget {
     final palette = LuqaPalette.of(context);
 
     // Hours before the day-start cutoff still belong to the evening before.
-    // Drawing them fainter says so without adding another line of chrome.
+    // A fainter rule says so without adding another line of chrome; the label
+    // stays readable.
     final preCutoff = hour < dayStartHour;
-    final ruleColor = palette.border.withValues(alpha: preCutoff ? 0.3 : 0.6);
-    final labelColor = theme.colorScheme.onSurfaceVariant.withValues(
-      alpha: preCutoff ? 0.45 : 0.85,
-    );
+    final ruleColor = palette.border.withValues(alpha: preCutoff ? 0.25 : 0.45);
 
+    // The rule sits on the hour and the label is centred on it, so the box is
+    // as tall as the label: a shorter one clips the figures to dashes.
     return Positioned(
       left: 0,
       right: 0,
-      top: metrics.yForMinutes(hour * 60),
-      height: 1,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: TimelineMetrics.gutter - 10,
-            child: Transform.translate(
-              offset: const Offset(0, -6),
-              child: Text(
-                '${hour.toString().padLeft(2, '0')}:00',
-                textAlign: TextAlign.right,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  fontSize: 10.5,
-                  height: 1,
-                  fontWeight: FontWeight.w500,
-                  color: labelColor,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+      top: metrics.yForMinutes(hour * 60) - _labelHeight / 2,
+      height: _labelHeight,
+      // Decoration only: a tap on the rule is a tap on the grid.
+      child: IgnorePointer(
+        child: Row(
+          children: [
+            SizedBox(
+              width: TimelineMetrics.gutter - 8,
+              child: MediaQuery.withClampedTextScaling(
+                maxScaleFactor: TimelineMetrics.maxBlockTextScale,
+                child: Text(
+                  '${hour.toString().padLeft(2, '0')}:00',
+                  textAlign: TextAlign.right,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    fontSize: 12,
+                    height: 1.2,
+                    letterSpacing: 0,
+                    fontWeight: FontWeight.w500,
+                    // The now chip takes over the gutter; a label half under
+                    // it would be read as part of the time.
+                    color: underNow
+                        ? Colors.transparent
+                        : theme.colorScheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
             ),
-          ),
-          Expanded(child: ColoredBox(color: ruleColor)),
-        ],
+            const SizedBox(width: 4),
+            Expanded(
+              child: SizedBox(height: 1, child: ColoredBox(color: ruleColor)),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -365,7 +412,6 @@ class _GapAffordance extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final palette = LuqaPalette.of(context);
     final height = metrics.yForMinutes(gap.minutes);
     if (gap.minutes < _minimumGapMinutes || height < 40) {
       return const SizedBox.shrink();
@@ -380,36 +426,41 @@ class _GapAffordance extends StatelessWidget {
         child: Semantics(
           button: true,
           label: 'Fill the untracked ${compactDuration(gap.duration)}',
+          // No container at rest: an offer, quieter than anything logged.
           child: Material(
-            color: palette.workingSurface,
-            shape: StadiumBorder(
-              side: BorderSide(color: palette.border.withValues(alpha: 0.8)),
-            ),
-            clipBehavior: Clip.antiAlias,
+            type: MaterialType.transparency,
             child: InkWell(
               onTap: onFill,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(10, 6, 12, 6),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.add_rounded,
-                      size: 14,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        'Fill ${compactDuration(gap.duration)}',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: theme.colorScheme.onSurfaceVariant,
+              borderRadius: BorderRadius.circular(LuqaRadii.control),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: 96,
+                  minHeight: math.min(48, height),
+                ),
+                child: MediaQuery.withClampedTextScaling(
+                  maxScaleFactor: TimelineMetrics.maxBlockTextScale,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.add_rounded,
+                        size: 14,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          'Fill ${compactDuration(gap.duration)}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -532,9 +583,27 @@ class TimelineEntrySurface extends StatelessWidget {
         ? theme.colorScheme.onSurfaceVariant
         : Color(category!.colorValue);
     final radius = Radius.circular(LuqaRadii.control);
-    final compact = height < TimelineMetrics.compactBlockHeight;
+    // Two lines need more room the larger the block text is allowed to get.
+    final textScale =
+        MediaQuery.textScalerOf(
+          context,
+        ).clamp(maxScaleFactor: TimelineMetrics.maxBlockTextScale).scale(10) /
+        10;
+    final compact =
+        height <
+        math.max(TimelineMetrics.compactBlockHeight, 12 + 31 * textScale);
     final label = title.trim().isEmpty ? 'Untitled' : title.trim();
+    // Time first, then the category when the title does not already say it,
+    // then who was there.
+    final details = [
+      '${clock(start)}–${end == null ? 'now' : clock(end!)}',
+      if (category != null &&
+          category!.name.toLowerCase() != label.toLowerCase())
+        category!.name,
+      if (people.isNotEmpty) people,
+    ].join(' · ');
     final range = '${clock(start)} to ${end == null ? 'now' : clock(end!)}';
+    final text = _text(theme, label: label, details: details, compact: compact);
 
     return Semantics(
       button: onTap != null,
@@ -568,77 +637,78 @@ class TimelineEntrySurface extends StatelessWidget {
                 horizontal: 9,
                 vertical: compact ? 1 : 4,
               ),
-              child: Column(
-                mainAxisAlignment: compact
-                    ? MainAxisAlignment.center
-                    : MainAxisAlignment.start,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      if (running) ...[
-                        _LivePulse(color: theme.colorScheme.primary),
-                        const SizedBox(width: 6),
-                      ],
-                      Expanded(
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            fontSize: 12.5,
-                            height: 1.2,
-                            fontWeight: FontWeight.w600,
-                            color: theme.colorScheme.onSurface,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (!compact) ...[
-                    const SizedBox(height: 2),
-                    Row(
-                      children: [
-                        if (category != null) ...[
-                          _CategoryDot(color: Color(category!.colorValue)),
-                          const SizedBox(width: 5),
-                        ],
-                        Flexible(
-                          child: Text(
-                            // No new colour and no avatars: the timeline's
-                            // focal object stays the day, and who was there is
-                            // supporting detail on the line that already
-                            // carries the times.
-                            people.isEmpty
-                                ? '${clock(start)}–'
-                                      '${end == null ? 'now' : clock(end!)}'
-                                : '${clock(start)}–'
-                                      '${end == null ? 'now' : clock(end!)}'
-                                      ' · $people',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              fontSize: 11,
-                              height: 1.2,
-                              fontWeight: FontWeight.w500,
-                              color: theme.colorScheme.onSurfaceVariant,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
+              child: compact ? text : PinnedInBlock(child: text),
             ),
           ),
         ),
       ),
     );
   }
+
+  Widget _text(
+    ThemeData theme, {
+    required String label,
+    required String details,
+    required bool compact,
+  }) => Column(
+    mainAxisSize: MainAxisSize.min,
+    mainAxisAlignment: compact
+        ? MainAxisAlignment.center
+        : MainAxisAlignment.start,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Row(
+        children: [
+          if (running) ...[
+            _LivePulse(color: theme.colorScheme.primary),
+            const SizedBox(width: 6),
+          ],
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontSize: 13,
+                height: 1.2,
+                fontWeight: FontWeight.w600,
+                color: theme.colorScheme.onSurface,
+              ),
+            ),
+          ),
+        ],
+      ),
+      if (!compact) ...[
+        const SizedBox(height: 2),
+        Row(
+          children: [
+            if (category != null) ...[
+              _CategoryDot(color: Color(category!.colorValue)),
+              const SizedBox(width: 5),
+            ],
+            Flexible(
+              child: Text(
+                // No new colour and no avatars: the timeline's focal object
+                // stays the day, and who was there is supporting detail on the
+                // line that already carries the times.
+                details,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontSize: 12,
+                  letterSpacing: 0,
+                  height: 1.2,
+                  fontWeight: FontWeight.w500,
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    ],
+  );
 }
 
 class _CategoryDot extends StatelessWidget {
@@ -671,6 +741,17 @@ class _LivePulseState extends State<_LivePulse>
     duration: const Duration(milliseconds: 1400),
   );
 
+  // Both held for the life of the dot: a curve made in build would leave a
+  // listener on the controller behind every time the grid redrew.
+  late final CurvedAnimation _breath = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.easeInOut,
+  );
+  late final Animation<double> _opacity = Tween<double>(
+    begin: 1,
+    end: 0.35,
+  ).animate(_breath);
+
   @override
   void initState() {
     super.initState();
@@ -681,6 +762,7 @@ class _LivePulseState extends State<_LivePulse>
 
   @override
   void dispose() {
+    _breath.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -692,13 +774,7 @@ class _LivePulseState extends State<_LivePulse>
       child: const SizedBox.square(dimension: 7),
     );
     if (MediaQuery.disableAnimationsOf(context)) return dot;
-    return FadeTransition(
-      opacity: Tween<double>(
-        begin: 1,
-        end: 0.35,
-      ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut)),
-      child: dot,
-    );
+    return FadeTransition(opacity: _opacity, child: dot);
   }
 }
 
@@ -721,41 +797,49 @@ class _NowLine extends StatelessWidget {
     return Positioned(
       left: 0,
       right: 0,
-      top: metrics.yForMinutes(minutes) - 9,
-      height: 18,
+      top: metrics.yForMinutes(minutes) - 10,
+      height: 20,
       child: IgnorePointer(
-        child: Row(
-          children: [
-            // The current time takes over the gutter, so the hour label it
-            // covers is never read as the time.
-            Container(
-              width: TimelineMetrics.gutter - 8,
-              alignment: Alignment.centerRight,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                decoration: BoxDecoration(
-                  color: color,
-                  borderRadius: BorderRadius.circular(LuqaRadii.compact),
-                ),
-                child: Text(
-                  clockFromMinutes(minutes),
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    fontSize: 10,
-                    height: 1.1,
-                    fontWeight: FontWeight.w700,
-                    color: onColor,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+        child: MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1,
+          child: Row(
+            children: [
+              // The current time takes over the gutter, so the hour label it
+              // covers is never read as the time.
+              Container(
+                width: TimelineMetrics.gutter - 4,
+                alignment: Alignment.centerRight,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(LuqaRadii.compact),
+                  ),
+                  child: Text(
+                    // The minute a clock would show, not the nearest one.
+                    clockFromMinutes(minutes.floor()),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontSize: 12,
+                      height: 1.1,
+                      letterSpacing: 0,
+                      fontWeight: FontWeight.w700,
+                      color: onColor,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(width: 2),
-            Expanded(
-              child: Center(
-                child: SizedBox(height: 1.5, child: ColoredBox(color: color)),
+              const SizedBox(width: 2),
+              Expanded(
+                child: Center(
+                  child: SizedBox(height: 1.5, child: ColoredBox(color: color)),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

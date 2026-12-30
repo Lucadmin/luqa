@@ -110,27 +110,30 @@ void main() {
       expect((queue.single as CreateLocation).location.code, 'HOME');
     });
 
-    test('a workout started and thrown away offline never leaves the phone', () {
-      var queue = foldGym(
-        const [],
-        CreateSession(session: _session('w1'), queuedAt: _at),
-      );
-      queue = foldGym(
-        queue,
-        SaveSession(
-          sessionId: 'w1',
-          write: _write(sets: const [GymSetWrite(weight: 75, reps: 10)]),
-          queuedAt: _at,
-        ),
-      );
+    test(
+      'a workout started and thrown away offline never leaves the phone',
+      () {
+        var queue = foldGym(
+          const [],
+          CreateSession(session: _session('w1'), queuedAt: _at),
+        );
+        queue = foldGym(
+          queue,
+          SaveSession(
+            sessionId: 'w1',
+            write: _write(sets: const [GymSetWrite(weight: 75, reps: 10)]),
+            queuedAt: _at,
+          ),
+        );
 
-      queue = foldGym(
-        queue,
-        DeleteSession(sessionId: 'w1', dateKey: '2026-08-31', queuedAt: _at),
-      );
+        queue = foldGym(
+          queue,
+          DeleteSession(sessionId: 'w1', dateKey: '2026-08-31', queuedAt: _at),
+        );
 
-      expect(queue, isEmpty);
-    });
+        expect(queue, isEmpty);
+      },
+    );
 
     test('deleting a workout the server has drops its queued saves', () {
       var queue = foldGym(

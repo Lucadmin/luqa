@@ -14,7 +14,41 @@ class TimelineSyncService {
   final LuqaApi client;
   final TimelineLocalStore store;
 
-  Future<void> pull() async {
+  Future<void>? _pulling;
+  Future<void>? _queued;
+
+  /// One catch-up at a time. Two side by side would apply their pages in
+  /// whatever order the network answered, and the older one could land last.
+  ///
+  /// A caller that arrives during one is not answered by it: that page may have
+  /// been put together before whatever the caller is asking about. Everybody
+  /// waiting shares the next.
+  Future<void> pull() {
+    final running = _pulling;
+    if (running == null) return _start();
+    return _queued ??= running.then((_) {}, onError: (_) {}).then((_) {
+      _queued = null;
+      return _start();
+    });
+  }
+
+  Future<void> _start() {
+    final pulling = _pull();
+    _pulling = pulling;
+    return pulling.whenComplete(() {
+      if (identical(_pulling, pulling)) _pulling = null;
+    });
+  }
+
+  Future<void> _pull() async {
+    try {
+      await _pages();
+    } finally {
+      store.endPage();
+    }
+  }
+
+  Future<void> _pages() async {
     for (var page = 0; page < maxPages; page++) {
       final cursors = <String, String>{};
       for (final name in collections) {
@@ -22,16 +56,20 @@ class TimelineSyncService {
         if (saved != null) cursors[name] = saved;
       }
 
+      store.beginPage();
       final response = await client.syncChanges(
         collections: collections.join(','),
         cursors: cursors,
       );
-      if (!await _apply(response.collections)) return;
+      if (!await _apply(response.collections, cursors)) return;
     }
   }
 
   /// Categories land before the blocks filed under them.
-  Future<bool> _apply(api.SyncCollections page) async {
+  Future<bool> _apply(
+    api.SyncCollections page,
+    Map<String, String> asked,
+  ) async {
     var more = false;
 
     final categories = page.categories.orElse(null);
@@ -48,6 +86,7 @@ class TimelineSyncService {
       );
       more |= await _advance(
         'categories',
+        asked['categories'],
         categories.cursor.orElse(null),
         categories.hasMore,
       );
@@ -61,6 +100,7 @@ class TimelineSyncService {
       );
       more |= await _advance(
         'timeEntries',
+        asked['timeEntries'],
         entries.cursor.orElse(null),
         entries.hasMore,
       );
@@ -74,6 +114,7 @@ class TimelineSyncService {
       );
       more |= await _advance(
         'sleepEntries',
+        asked['sleepEntries'],
         sleep.cursor.orElse(null),
         sleep.hasMore,
       );
@@ -82,7 +123,15 @@ class TimelineSyncService {
     return more;
   }
 
-  Future<bool> _advance(String name, String? cursor, bool hasMore) async {
+  Future<bool> _advance(
+    String name,
+    String? asked,
+    String? cursor,
+    bool hasMore,
+  ) async {
+    // Rewound while this page was on its way. Moving on from it would skip
+    // exactly what the rewind was for.
+    if (await store.cursor(name) != asked) return true;
     if (cursor != null) await store.setCursor(name, cursor);
     return hasMore;
   }

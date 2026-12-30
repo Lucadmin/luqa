@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:luqa/features/people/domain/calendar_days.dart';
 
 /// A person in Luqa's life, and everything the app knows about them.
 ///
@@ -233,16 +234,18 @@ class Birthday {
     return DateTime(year, month, day);
   }
 
-  int daysUntil(DateTime from) {
-    final today = DateTime(from.year, from.month, from.day);
-    return nextOccurrence(from).difference(today).inDays;
-  }
+  int daysUntil(DateTime from) =>
+      calendarDaysBetween(from, nextOccurrence(from));
 
   /// The age they are turning on the next occurrence, or null without a year.
+  ///
+  /// Null, too, when that would not be an age: nobody turns zero on the day
+  /// they are born, and a year mistyped into the future is not minus one.
   int? ageOnNext(DateTime from) {
     final born = year;
     if (born == null) return null;
-    return nextOccurrence(from).year - born;
+    final age = nextOccurrence(from).year - born;
+    return age > 0 ? age : null;
   }
 
   static bool _isLeapYear(int year) =>

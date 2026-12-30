@@ -4,12 +4,14 @@ import 'package:luqa/core/sync/outbox.dart';
 import 'package:luqa/design_system/discarded_writes_notice.dart';
 import 'package:luqa/design_system/luqa_theme.dart';
 
-DiscardedWrite _lost(String description, {String reason = 'The server said no.'}) =>
-    DiscardedWrite(
-      description: description,
-      reason: reason,
-      discardedAt: DateTime(2026, 8, 27, 12),
-    );
+DiscardedWrite _lost(
+  String description, {
+  String reason = 'The server said no.',
+}) => DiscardedWrite(
+  description: description,
+  reason: reason,
+  discardedAt: DateTime(2026, 8, 27, 12),
+);
 
 Future<int> _pump(
   WidgetTester tester,

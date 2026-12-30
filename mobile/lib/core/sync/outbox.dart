@@ -204,8 +204,18 @@ class SqliteOutbox<T extends PendingMutation> implements Outbox<T> {
 
   @override
   Future<List<T>> read() async => [
-    for (final item in await _records.read()) ?_decode(item),
+    for (final item in await _records.read()) ?_decoded(item),
   ];
+
+  /// Valid JSON of the wrong shape is as unreadable as no JSON at all, and
+  /// costs the same: this one write, not the queue around it.
+  T? _decoded(Map<String, Object?> item) {
+    try {
+      return _decode(item);
+    } on Object {
+      return null;
+    }
+  }
 
   @override
   Future<void> write(List<T> queue) =>

@@ -94,6 +94,12 @@ class RemoteMoneyRepository implements MoneyRepository {
             color: api.Optional.present(hexColor(write.colorValue)),
             emoji: api.Optional.present(write.emoji),
             defaultPercent: api.Optional.present(write.defaultPercent),
+            nickname: api.Optional.present(write.nickname),
+            // Three parts or three nulls: half a birthday is refused.
+            birthdayYear: api.Optional.present(write.birthday?.year),
+            birthdayMonth: api.Optional.present(write.birthday?.month),
+            birthdayDay: api.Optional.present(write.birthday?.day),
+            cadenceDays: api.Optional.present(write.cadenceDays),
           ),
         ),
       );

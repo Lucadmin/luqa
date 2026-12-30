@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:luqa/design_system/luqa_form_sheet.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/money/presentation/widgets/identity_picker.dart';
 import 'package:luqa/features/money/presentation/widgets/person_avatar.dart';
@@ -9,7 +11,7 @@ import 'package:luqa/features/people/domain/person.dart';
 import 'package:luqa/features/people/presentation/people_screen.dart'
     show describeCadence;
 import 'package:luqa/features/people/presentation/person_editor_sheet.dart'
-    show cadenceOptions, formatBirthday;
+    show birthdayDigits, cadenceOptions, formatBirthday;
 
 /// One field at a time, edited where the fact is shown.
 ///
@@ -64,6 +66,33 @@ Future<T?> _sheet<T>(
   ),
 );
 
+/// The dates offered without opening a picker.
+///
+/// Stepped back on the calendar: midnight less 24 hours is 23:00 two days
+/// before when the night in between was only 23 hours long.
+List<(String, DateTime)> lastSeenChoices(DateTime now) {
+  DateTime back(int days) => DateTime(now.year, now.month, now.day - days);
+  return [
+    ('Today', back(0)),
+    ('Yesterday', back(1)),
+    ('A week ago', back(7)),
+    ('A month ago', back(30)),
+  ];
+}
+
+/// Where the birthday picker opens.
+///
+/// Without a year one has to be borrowed, and a 29 February needs one that has
+/// that day, or the picker opens on 1 March and OK moves the birthday there.
+DateTime birthdayPickerStart(Birthday? existing, DateTime now) {
+  if (existing == null) return DateTime(now.year - 30, now.month, now.day);
+  var year = existing.year ?? now.year - 30;
+  if (existing.year == null && existing.month == 2 && existing.day == 29) {
+    year -= year % 4;
+  }
+  return DateTime(year, existing.month, existing.day);
+}
+
 /// When somebody was last seen.
 ///
 /// The whole reason this exists: the screen could only ever say "today". A
@@ -95,12 +124,7 @@ Future<void> showLastSeenSheet(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (final (label, date) in <(String, DateTime)>[
-          ('Today', today),
-          ('Yesterday', today.subtract(const Duration(days: 1))),
-          ('A week ago', today.subtract(const Duration(days: 7))),
-          ('A month ago', today.subtract(const Duration(days: 30))),
-        ])
+        for (final (label, date) in lastSeenChoices(now))
           _SheetRow(
             valueKey: ValueKey('last-seen-${label.toLowerCase()}'),
             label: label,
@@ -233,8 +257,61 @@ Future<void> showClosenessSheet(
   );
 }
 
-/// The birthday, or the removal of one.
+/// The birthday: a first one goes straight to the calendar; one on file can
+/// be moved, given its missing year, or removed.
 Future<void> editBirthday(
+  BuildContext context,
+  WidgetRef ref,
+  Person person,
+) async {
+  final existing = person.birthday;
+  if (existing == null) return _pickBirthday(context, ref, person);
+
+  final controller = ref.read(peopleControllerProvider.notifier);
+  final choice = await _sheet<_BirthdayChoice>(
+    context,
+    title: 'Birthday',
+    subtitle: formatBirthday(existing),
+    builder: (sheetContext) => Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _SheetRow(
+          valueKey: const ValueKey('birthday-change'),
+          label: 'Change date…',
+          onTap: () => Navigator.of(sheetContext).pop(_BirthdayChoice.change),
+        ),
+        if (!existing.hasYear)
+          _SheetRow(
+            valueKey: const ValueKey('birthday-add-year'),
+            label: 'Add year…',
+            onTap: () => Navigator.of(sheetContext).pop(_BirthdayChoice.year),
+          ),
+        _SheetRow(
+          valueKey: const ValueKey('birthday-remove'),
+          label: 'Remove birthday',
+          onTap: () => Navigator.of(sheetContext).pop(_BirthdayChoice.remove),
+        ),
+      ],
+    ),
+  );
+  if (choice == null || !context.mounted) return;
+
+  switch (choice) {
+    case _BirthdayChoice.change:
+      await _pickBirthday(context, ref, person);
+    case _BirthdayChoice.year:
+      await showLuqaFormSheet<void>(
+        context,
+        builder: (context) => _BirthYearForm(person: person),
+      );
+    case _BirthdayChoice.remove:
+      await controller.updatePerson(id: person.id, clearBirthday: true);
+  }
+}
+
+enum _BirthdayChoice { change, year, remove }
+
+Future<void> _pickBirthday(
   BuildContext context,
   WidgetRef ref,
   Person person,
@@ -245,13 +322,7 @@ Future<void> editBirthday(
 
   final picked = await showDatePicker(
     context: context,
-    initialDate: existing == null
-        ? DateTime(now.year - 30, now.month, now.day)
-        : DateTime(
-            existing.year ?? now.year - 30,
-            existing.month,
-            existing.day,
-          ),
+    initialDate: birthdayPickerStart(existing, now),
     firstDate: DateTime(now.year - 120),
     lastDate: DateTime(now.year + 1, 12, 31),
     helpText: 'Birthday',
@@ -271,16 +342,100 @@ Future<void> editBirthday(
   );
 }
 
+/// The year of a birthday that arrived without one. Typed, because four digits
+/// are quicker than paging a calendar back three decades.
+class _BirthYearForm extends ConsumerStatefulWidget {
+  const _BirthYearForm({required this.person});
+
+  final Person person;
+
+  @override
+  ConsumerState<_BirthYearForm> createState() => _BirthYearFormState();
+}
+
+class _BirthYearFormState extends ConsumerState<_BirthYearForm> {
+  final _year = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _year.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving || _year.text.isEmpty) return;
+    final now = ref.read(peopleNowProvider);
+    final birthday = widget.person.birthday!;
+    final year = int.parse(_year.text);
+    final date = DateTime(year, birthday.month, birthday.day);
+    // A 29 February asked of a common year rolls over into March.
+    final problem = year < now.year - 120 || date.isAfter(now)
+        ? 'Enter the year they were born.'
+        : date.month != birthday.month
+        ? 'There was no 29 February in $year.'
+        : null;
+    if (problem != null) {
+      setState(() => _error = problem);
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    final ok = await ref
+        .read(peopleControllerProvider.notifier)
+        .updatePerson(
+          id: widget.person.id,
+          birthday: Birthday(
+            month: birthday.month,
+            day: birthday.day,
+            year: year,
+          ),
+        );
+    if (!mounted) return;
+    if (ok) {
+      Navigator.of(context).pop();
+      return;
+    }
+    setState(() {
+      _saving = false;
+      _error = ref.read(peopleControllerProvider).error;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => LuqaFormSheet(
+    title: 'Birth year',
+    actionLabel: 'Save year',
+    onAction: _year.text.length == 4 ? _save : null,
+    isDirty: _year.text.isNotEmpty,
+    isBusy: _saving,
+    error: _error,
+    child: TextField(
+      key: const ValueKey('birthday-year'),
+      controller: _year,
+      autofocus: true,
+      keyboardType: TextInputType.number,
+      inputFormatters: [birthdayDigits, LengthLimitingTextInputFormatter(4)],
+      decoration: InputDecoration(
+        labelText: 'Year',
+        helperText: 'Born ${formatBirthday(widget.person.birthday!)}',
+      ),
+      onChanged: (_) => setState(() => _error = null),
+      onSubmitted: (_) => _save(),
+    ),
+  );
+}
+
 /// Name, nickname, colour and glyph — the things that make a row recognisable.
-Future<void> showIdentitySheet(
-  BuildContext context,
-  WidgetRef ref,
-  Person person,
-) => _sheet<void>(
-  context,
-  title: 'Name and look',
-  builder: (sheetContext) => _IdentityForm(person: person),
-);
+Future<void> showIdentitySheet(BuildContext context, Person person) =>
+    showLuqaFormSheet<void>(
+      context,
+      builder: (context) => _IdentityForm(person: person),
+    );
 
 class _IdentityForm extends ConsumerStatefulWidget {
   const _IdentityForm({required this.person});
@@ -301,6 +456,7 @@ class _IdentityFormState extends ConsumerState<_IdentityForm> {
   late int _colorValue = widget.person.colorValue;
   late String? _emoji = widget.person.emoji;
   bool _saving = false;
+  String? _error;
 
   @override
   void dispose() {
@@ -309,26 +465,37 @@ class _IdentityFormState extends ConsumerState<_IdentityForm> {
     super.dispose();
   }
 
+  /// Only what was changed here is written. The sheet holds the person as they
+  /// were when it opened, and sending all of it back would undo whatever
+  /// arrived from another device in the meantime.
   Future<void> _save() async {
     final name = _name.text.trim();
     if (name.isEmpty || _saving) return;
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
 
+    final before = widget.person;
     final nickname = _nickname.text.trim();
+    final renamed = nickname != (before.nickname ?? '').trim();
     final ok = await ref
         .read(peopleControllerProvider.notifier)
         .updatePerson(
-          id: widget.person.id,
-          name: name,
-          colorValue: _colorValue,
-          emoji: _emoji,
-          clearEmoji: _emoji == null,
-          nickname: nickname.isEmpty ? null : nickname,
-          clearNickname: nickname.isEmpty,
+          id: before.id,
+          name: name == before.name ? null : name,
+          colorValue: _colorValue == before.colorValue ? null : _colorValue,
+          emoji: _emoji == before.emoji ? null : _emoji,
+          clearEmoji: _emoji == null && before.emoji != null,
+          nickname: renamed && nickname.isNotEmpty ? nickname : null,
+          clearNickname: renamed && nickname.isEmpty,
         );
     if (!mounted) return;
     if (!ok) {
-      setState(() => _saving = false);
+      setState(() {
+        _saving = false;
+        _error = ref.read(peopleControllerProvider).error;
+      });
       return;
     }
     Navigator.of(context).pop();
@@ -337,66 +504,70 @@ class _IdentityFormState extends ConsumerState<_IdentityForm> {
   @override
   Widget build(BuildContext context) {
     final name = _name.text.trim();
+    final before = widget.person;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          children: [
-            PersonAvatar(
-              name: name.isEmpty ? '?' : name,
-              colorValue: _colorValue,
-              emoji: _emoji,
-              size: 44,
-            ),
-            const SizedBox(width: LuqaSpacing.md),
-            Expanded(
-              child: TextField(
-                key: const ValueKey('person-name'),
-                controller: _name,
-                textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(labelText: 'Name'),
-                onChanged: (_) => setState(() {}),
+    return LuqaFormSheet(
+      title: 'Name and look',
+      actionLabel: 'Save changes',
+      onAction: name.isEmpty ? null : _save,
+      isDirty:
+          name != before.name.trim() ||
+          _nickname.text.trim() != (before.nickname ?? '').trim() ||
+          _colorValue != before.colorValue ||
+          _emoji != before.emoji,
+      isBusy: _saving,
+      error: _error,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              PersonAvatar(
+                name: name.isEmpty ? '?' : name,
+                colorValue: _colorValue,
+                emoji: _emoji,
+                size: 44,
               ),
+              const SizedBox(width: LuqaSpacing.md),
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('person-name'),
+                  controller: _name,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: const InputDecoration(labelText: 'Name'),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: LuqaSpacing.md),
+          TextField(
+            key: const ValueKey('person-nickname'),
+            controller: _nickname,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Nickname',
+              helperText: 'What you actually call them',
             ),
-          ],
-        ),
-        const SizedBox(height: LuqaSpacing.md),
-        TextField(
-          key: const ValueKey('person-nickname'),
-          controller: _nickname,
-          textCapitalization: TextCapitalization.words,
-          decoration: const InputDecoration(
-            labelText: 'Nickname',
-            helperText: 'What you actually call them',
+            onChanged: (_) => setState(() {}),
           ),
-        ),
-        const SizedBox(height: LuqaSpacing.xl),
-        _FieldLabel('Colour'),
-        const SizedBox(height: LuqaSpacing.sm),
-        IdentityColorPicker(
-          selected: _colorValue,
-          onChanged: (value) => setState(() => _colorValue = value),
-        ),
-        const SizedBox(height: LuqaSpacing.lg),
-        _FieldLabel('Glyph'),
-        const SizedBox(height: LuqaSpacing.sm),
-        IdentityEmojiPicker(
-          selected: _emoji,
-          onChanged: (value) => setState(() => _emoji = value),
-        ),
-        const SizedBox(height: LuqaSpacing.xl),
-        SizedBox(
-          height: 52,
-          width: double.infinity,
-          child: FilledButton(
-            key: const ValueKey('person-save'),
-            onPressed: name.isEmpty || _saving ? null : _save,
-            child: const Text('Save changes'),
+          const SizedBox(height: LuqaSpacing.xl),
+          _FieldLabel('Colour'),
+          const SizedBox(height: LuqaSpacing.sm),
+          IdentityColorPicker(
+            selected: _colorValue,
+            onChanged: (value) => setState(() => _colorValue = value),
           ),
-        ),
-      ],
+          const SizedBox(height: LuqaSpacing.lg),
+          _FieldLabel('Glyph'),
+          const SizedBox(height: LuqaSpacing.sm),
+          IdentityEmojiPicker(
+            selected: _emoji,
+            onChanged: (value) => setState(() => _emoji = value),
+          ),
+        ],
+      ),
     );
   }
 }

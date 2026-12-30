@@ -75,6 +75,11 @@ class TimelineView extends StatefulWidget {
   /// Nothing has ever been logged, so today's pane explains the gesture.
   final bool showEmptyHint;
 
+  /// The first and last day the timeline can be scrolled to.
+  static DateTime firstDay(DateTime openedAt) =>
+      addDays(openedAt, -_daysBefore);
+  static DateTime lastDay(DateTime openedAt) => addDays(openedAt, _daysAfter);
+
   @override
   State<TimelineView> createState() => TimelineViewState();
 }
@@ -82,12 +87,21 @@ class TimelineView extends StatefulWidget {
 class TimelineViewState extends State<TimelineView> {
   final GlobalKey _viewportKey = GlobalKey();
   ScrollController? _controller;
-  late final DateTime _epochDay = addDays(
-    startOfDay(widget.openedAt),
-    -_daysBefore,
-  );
+  late final DateTime _epochDay = TimelineView.firstDay(widget.openedAt);
 
   int? _reportedDayOffset;
+
+  /// Where an animation still in flight is going, so that a second step is
+  /// taken from there rather than from wherever the first has got to.
+  double? _heading;
+
+  double? _seenHeight;
+
+  /// How far down the viewport "now" is put, and so where the day on screen is
+  /// read. Below centre: the hours being logged are the ones just gone, so the
+  /// past deserves more of the screen. Reading the day at the top edge instead
+  /// would call a whole morning "yesterday".
+  static const double _readingLine = 0.62;
 
   // Drag bookkeeping. Times move in content space, which is the finger's
   // movement plus whatever the auto-scroll added underneath it.
@@ -122,8 +136,37 @@ class TimelineViewState extends State<TimelineView> {
     // A block that has just appeared must not be left under the composer,
     // which takes its space out of the viewport as it opens.
     if (widget.draft != null && oldWidget.draft == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => ensureDraftVisible());
+      _revealDraftNextFrame();
     }
+    // A block discarded mid-drag takes its handles with it, and they never
+    // report the drag as over.
+    if (widget.draft == null && oldWidget.draft != null) {
+      _autoScroll?.cancel();
+      _autoScroll = null;
+      _dragMode = null;
+    }
+  }
+
+  void _revealDraftNextFrame() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ensureDraftVisible();
+    });
+  }
+
+  /// A now-line that was on screen stays on it when the room below is taken,
+  /// by the keyboard or a taller dock. Jumps: the thing taking the room is
+  /// already the animation.
+  void _keepNowNextFrame(double before) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final controller = _controller;
+      if (!mounted || controller == null || !controller.hasClients) return;
+      const margin = 24.0;
+      final y = _yForInstant(widget.now) - controller.offset;
+      final limit = _viewportHeight - margin;
+      if (y >= 0 && y <= before && y > limit) {
+        _scrollTo(controller.offset + y - limit, animate: false);
+      }
+    });
   }
 
   // Geometry -----------------------------------------------------------------
@@ -134,11 +177,14 @@ class TimelineViewState extends State<TimelineView> {
 
   /// The logical day shown at a scroll position: before the day-start cutoff
   /// the clock says today, but the day still belongs to the evening before.
-  int _logicalDayOffsetAt(double y) {
-    final minutes = widget.metrics.minutesForY(y);
+  int _logicalDayOffsetAt(double scrollOffset, double viewportHeight) {
+    final minutes = widget.metrics.minutesForY(
+      scrollOffset + viewportHeight * _readingLine,
+    );
     final offset = (minutes / minutesPerDay).floor();
     final intoDay = minutes - offset * minutesPerDay;
-    return intoDay < dayStartHour * 60 ? offset - 1 : offset;
+    final logical = intoDay < dayStartHour * 60 ? offset - 1 : offset;
+    return logical.clamp(0, _totalDays - 1);
   }
 
   double _clampOffset(double y) {
@@ -164,13 +210,23 @@ class TimelineViewState extends State<TimelineView> {
     if (!animate ||
         distance > widget.metrics.dayHeight * 3 ||
         MediaQuery.disableAnimationsOf(context)) {
+      _heading = null;
       controller.jumpTo(clamped);
       return;
     }
-    controller.animateTo(
-      clamped,
-      duration: LuqaMotion.emphasis,
-      curve: LuqaMotion.curve,
+    _heading = clamped;
+    // Completes when the animation arrives, and also when a finger or another
+    // scroll takes over from it.
+    unawaited(
+      controller
+          .animateTo(
+            clamped,
+            duration: LuqaMotion.emphasis,
+            curve: LuqaMotion.curve,
+          )
+          .whenComplete(() {
+            if (_heading == clamped) _heading = null;
+          }),
     );
   }
 
@@ -181,16 +237,16 @@ class TimelineViewState extends State<TimelineView> {
   }
 
   void shiftDays(int days) =>
-      _scrollTo(_offset + days * widget.metrics.dayHeight);
+      _scrollTo((_heading ?? _offset) + days * widget.metrics.dayHeight);
 
   void goToDay(DateTime day) {
-    final current = _logicalDayOffsetAt(_offset);
+    final current = _logicalDayOffsetAt(_heading ?? _offset, _viewportHeight);
     final target = dayNumber(startOfDay(day)) - dayNumber(_epochDay);
     shiftDays(target - current);
   }
 
   void goToNow() {
-    _scrollTo(_yForInstant(widget.now) - _viewportHeight / 2);
+    _scrollTo(_yForInstant(widget.now) - _viewportHeight * _readingLine);
   }
 
   /// Nudge the timeline just enough that the draft clears the composer.
@@ -215,8 +271,10 @@ class TimelineViewState extends State<TimelineView> {
 
   bool _onScroll(ScrollNotification notification) {
     if (notification.depth != 0) return false;
-    final offset = notification.metrics.pixels;
-    final dayOffset = _logicalDayOffsetAt(offset);
+    final dayOffset = _logicalDayOffsetAt(
+      notification.metrics.pixels,
+      notification.metrics.viewportDimension,
+    );
     if (dayOffset != _reportedDayOffset) {
       _reportedDayOffset = dayOffset;
       widget.onVisibleDayChanged(addDays(_epochDay, dayOffset));
@@ -284,23 +342,30 @@ class TimelineViewState extends State<TimelineView> {
     // Whatever the auto-scroll moved underneath the finger counts as part of
     // the drag, otherwise the block would lag behind the timeline.
     final contentDelta = _pointerDelta + (_offset - _dragStartOffset);
-    final deltaMinutes = snap(widget.metrics.minutesForY(contentDelta));
+    final travelled = widget.metrics.minutesForY(contentDelta);
+
+    // Snapped where the edge lands rather than how far it travelled, so a
+    // timed block that began at 14:02 can still be put on the step. Worked in
+    // grid minutes, which is what the finger is moving over.
+    DateTime moved(DateTime from) => snap(travelled) == 0
+        ? from
+        : minutesToDate(from, snap(minutesSinceMidnight(from) + travelled));
 
     var start = origin;
     var end = originEnd;
     switch (mode) {
       case _DragMode.move:
-        start = origin.add(Duration(minutes: deltaMinutes));
-        end = originEnd.add(Duration(minutes: deltaMinutes));
+        start = moved(origin);
+        end = start.add(originEnd.difference(origin));
       case _DragMode.resizeStart:
-        start = origin.add(Duration(minutes: deltaMinutes));
+        start = moved(origin);
         if (!start.isBefore(
           end.subtract(const Duration(minutes: snapMinutes)),
         )) {
           start = end.subtract(const Duration(minutes: snapMinutes));
         }
       case _DragMode.resizeEnd:
-        end = originEnd.add(Duration(minutes: deltaMinutes));
+        end = moved(originEnd);
         if (!end.isAfter(start.add(const Duration(minutes: snapMinutes)))) {
           end = start.add(const Duration(minutes: snapMinutes));
         }
@@ -372,13 +437,22 @@ class TimelineViewState extends State<TimelineView> {
         // current moment, and that height is only known here. Creating it on
         // the first build avoids a visible jump on the frame after.
         _controller ??= ScrollController(
-          // Now sits below centre: the hours being logged are the ones just
-          // gone, so the past deserves more of the opening screen.
           initialScrollOffset: math.max(
             0,
-            _yForInstant(widget.openedAt) - constraints.maxHeight * 0.62,
+            _yForInstant(widget.openedAt) -
+                constraints.maxHeight * _readingLine,
           ),
         );
+        // The keyboard, or a composer growing, takes the room from below.
+        final seen = _seenHeight;
+        _seenHeight = constraints.maxHeight;
+        if (seen != null && constraints.maxHeight < seen && _dragMode == null) {
+          if (widget.draft != null) {
+            _revealDraftNextFrame();
+          } else {
+            _keepNowNextFrame(seen);
+          }
+        }
 
         return NotificationListener<ScrollNotification>(
           onNotification: _onScroll,
@@ -406,10 +480,20 @@ class TimelineViewState extends State<TimelineView> {
                       names: widget.names,
                       now: widget.now,
                       hiddenEntryId: widget.draft?.entryId,
+                      composing: widget.draft == null
+                          ? null
+                          : (
+                              start: widget.draft!.start,
+                              end: widget.draft!.end,
+                            ),
                       onOpenEntry: widget.onOpenEntry,
                       onReshapeEntry: widget.onReshapeEntry,
                       onOpenSleep: widget.onOpenSleep,
-                      onFillGap: widget.onCreateAt,
+                      // With a block already being composed, filling a gap
+                      // moves it there and keeps what has been typed.
+                      onFillGap: widget.draft == null
+                          ? widget.onCreateAt
+                          : widget.onDraftChanged,
                       showEmptyHint:
                           widget.showEmptyHint && key == dayNumber(widget.now),
                     ),
@@ -541,9 +625,11 @@ class _DraftLayer extends StatelessWidget {
       builder: (context, _) {
         final offset = scroll.hasClients ? scroll.offset : 0.0;
         final top = topFor(draft.start) - offset;
+        // Between the two places on the grid, not the time elapsed: those
+        // differ on the nights the clocks change.
         final height = math.max(
           TimelineMetrics.minBlockHeight,
-          metrics.yForMinutes(draft.duration.inMinutes),
+          topFor(draft.end) - topFor(draft.start),
         );
 
         return Stack(
@@ -701,7 +787,7 @@ class _Handle extends StatelessWidget {
               borderRadius: BorderRadius.circular(LuqaRadii.compact),
             ),
             child: Text(
-              label,
+              timeLabel,
               style: theme.textTheme.labelSmall?.copyWith(
                 fontSize: 10.5,
                 height: 1.1,

@@ -65,6 +65,17 @@ String relativeDayLabel(DateTime day, DateTime now) {
   };
 }
 
+/// ` +1 day` after an end that falls on a later date than its start, so a time
+/// that wrapped past midnight says so. Empty on the same day.
+String nextDays(DateTime start, DateTime end) {
+  final days = dayNumber(end) - dayNumber(start);
+  return switch (days) {
+    <= 0 => '',
+    1 => ' +1 day',
+    _ => ' +$days days',
+  };
+}
+
 String clock(DateTime value) =>
     '${value.hour.toString().padLeft(2, '0')}:'
     '${value.minute.toString().padLeft(2, '0')}';

@@ -26,9 +26,7 @@ class LuqaTopLevelHeader extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final initial =
         ref.watch(authControllerProvider).value?.user?.initial ?? 'L';
-    final statusInPrimary = supporting == null && status != null;
-    final hasContextualCluster =
-        contextualActions.isNotEmpty || statusInPrimary;
+    final hasContextualCluster = contextualActions.isNotEmpty || status != null;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(
@@ -45,7 +43,9 @@ class LuqaTopLevelHeader extends ConsumerWidget {
             child: Row(
               children: [
                 Expanded(child: primary),
-                if (statusInPrimary) status!,
+                // In the one row whose height is fixed: it comes and goes with
+                // every save, and must not push the page down when it does.
+                ?status,
                 ...contextualActions,
                 if (hasContextualCluster) const SizedBox(width: LuqaSpacing.sm),
                 IconButton(
@@ -74,12 +74,7 @@ class LuqaTopLevelHeader extends ConsumerWidget {
           ),
           if (supporting != null) ...[
             const SizedBox(height: LuqaSpacing.xs),
-            Row(
-              children: [
-                Expanded(child: supporting!),
-                ?status,
-              ],
-            ),
+            supporting!,
           ],
         ],
       ),

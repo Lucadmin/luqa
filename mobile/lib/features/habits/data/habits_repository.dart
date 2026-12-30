@@ -54,7 +54,9 @@ class HabitDraft {
     goalType: goalType,
     // A period target only means anything for a duration goal; anything else
     // is a daily one however the editor was left.
-    goalPeriod: goalType == HabitGoalType.time ? goalPeriod : HabitGoalPeriod.day,
+    goalPeriod: goalType == HabitGoalType.time
+        ? goalPeriod
+        : HabitGoalPeriod.day,
     targetCount: targetCount,
     targetSeconds: targetSeconds,
     // The same for the category link: it is what makes a duration goal read

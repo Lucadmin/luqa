@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:luqa/app/top_level_header.dart';
 import 'package:luqa/design_system/discarded_writes_notice.dart';
+import 'package:luqa/design_system/luqa_section_header.dart';
 import 'package:luqa/design_system/luqa_sync_status.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/money/application/money_controller.dart';
@@ -11,6 +12,7 @@ import 'package:luqa/features/money/presentation/expense_sheet.dart';
 import 'package:luqa/features/money/presentation/money_formatters.dart';
 import 'package:luqa/features/money/presentation/widgets/balance_row.dart';
 import 'package:luqa/features/money/presentation/widgets/expense_row.dart';
+import 'package:luqa/features/money/presentation/widgets/money_layout.dart';
 import 'package:luqa/features/money/presentation/widgets/person_avatar.dart';
 import 'package:luqa/features/money/presentation/widgets/position_bar.dart';
 
@@ -88,7 +90,7 @@ class MoneyScreen extends ConsumerWidget {
               ),
               sliver: SliverList.list(
                 children: [
-                  const SizedBox(height: LuqaSpacing.xl),
+                  const SizedBox(height: LuqaSpacing.md),
                   _Headline(overview: overview),
                   if (state.discarded.isNotEmpty) ...[
                     const SizedBox(height: LuqaSpacing.lg),
@@ -104,10 +106,10 @@ class MoneyScreen extends ConsumerWidget {
                       onRetry: controller.refresh,
                     ),
                   ],
-                  const SizedBox(height: LuqaSpacing.xl),
+                  const SizedBox(height: LuqaSpacing.lg),
                   _AddExpenseButton(onTap: compose),
                   if (listed.isNotEmpty || overview.groups.isNotEmpty) ...[
-                    const SizedBox(height: LuqaSpacing.md),
+                    const SizedBox(height: LuqaSpacing.xs),
                     _QuickStart(
                       overview: overview,
                       onPickGroup: (group) => compose(
@@ -117,10 +119,10 @@ class MoneyScreen extends ConsumerWidget {
                       onPickPerson: (person) => compose(personIds: [person.id]),
                     ),
                   ],
-                  const SizedBox(height: LuqaSpacing.section),
-                  _SectionHeading(
-                    title: 'Balances',
-                    action: 'People',
+                  const SizedBox(height: LuqaSpacing.md),
+                  LuqaSectionHeader(
+                    'Balances',
+                    actionLabel: 'People',
                     onAction: () => context.push('/money/people'),
                   ),
                 ],
@@ -144,32 +146,22 @@ class MoneyScreen extends ConsumerWidget {
                 ),
               )
             else
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: LuqaSpacing.lg),
-                sliver: SliverList.separated(
-                  itemCount: listed.length,
-                  separatorBuilder: (context, index) => const Divider(),
-                  itemBuilder: (context, index) => BalanceRow(
-                    key: ValueKey('balance-${listed[index].id}'),
-                    balance: listed[index],
-                    currency: overview.currency,
-                    now: now,
-                    onTap: () =>
-                        context.push('/money/people/${listed[index].id}'),
-                  ),
-                ),
+              _Balances(
+                balances: listed,
+                currency: overview.currency,
+                now: now,
               ),
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(
                 LuqaSpacing.lg,
-                LuqaSpacing.section,
+                LuqaSpacing.sm,
                 LuqaSpacing.lg,
                 0,
               ),
               sliver: SliverToBoxAdapter(
-                child: _SectionHeading(
-                  title: 'Bills',
-                  action: overview.groups.isEmpty ? null : 'Groups',
+                child: LuqaSectionHeader(
+                  'Bills',
+                  actionLabel: overview.groups.isEmpty ? null : 'Groups',
                   onAction: () => context.push('/money/groups'),
                 ),
               ),
@@ -224,53 +216,62 @@ class _Headline extends StatelessWidget {
           ),
         ),
         const SizedBox(height: LuqaSpacing.sm),
-        Text(
-          formatMoney(net.abs(), overview.currency),
-          key: const ValueKey('money-net'),
-          style: theme.textTheme.displaySmall?.copyWith(
-            color: settled || net == 0
-                ? theme.colorScheme.onSurfaceVariant
-                : net > 0
-                ? palette.credit
-                : palette.debit,
-            fontFeatures: const [FontFeature.tabularFigures()],
+        // Shrinks rather than breaking a number across two lines.
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            formatMoney(net.abs(), overview.currency),
+            key: const ValueKey('money-net'),
+            style: theme.textTheme.displaySmall?.copyWith(
+              color: settled || net == 0
+                  ? theme.colorScheme.onSurfaceVariant
+                  : net > 0
+                  ? palette.credit
+                  : palette.debit,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ),
-        const SizedBox(height: LuqaSpacing.lg),
-        PositionBar(
-          owedToYouCents: overview.owedToYouCents,
-          youOweCents: overview.youOweCents,
-        ),
-        const SizedBox(height: LuqaSpacing.md),
-        Row(
-          children: [
-            Expanded(
-              child: PositionLegend(
-                label: 'Owed to you',
-                amount: formatMoney(
-                  overview.owedToYouCents,
-                  overview.currency,
-                  compact: true,
+        // With money out in one direction only, the two sides are the number
+        // above said twice more.
+        if (overview.owedToYouCents > 0 && overview.youOweCents > 0) ...[
+          const SizedBox(height: LuqaSpacing.md),
+          PositionBar(
+            owedToYouCents: overview.owedToYouCents,
+            youOweCents: overview.youOweCents,
+          ),
+          const SizedBox(height: LuqaSpacing.sm),
+          Row(
+            children: [
+              Expanded(
+                child: PositionLegend(
+                  label: 'Owed to you',
+                  amount: formatMoney(
+                    overview.owedToYouCents,
+                    overview.currency,
+                    compact: true,
+                  ),
+                  color: palette.credit,
                 ),
-                color: palette.credit,
               ),
-            ),
-            Expanded(
-              child: PositionLegend(
-                label: 'You owe',
-                amount: formatMoney(
-                  overview.youOweCents,
-                  overview.currency,
-                  compact: true,
+              Expanded(
+                child: PositionLegend(
+                  label: 'You owe',
+                  amount: formatMoney(
+                    overview.youOweCents,
+                    overview.currency,
+                    compact: true,
+                  ),
+                  color: palette.debit,
+                  alignEnd: true,
                 ),
-                color: palette.debit,
-                alignEnd: true,
               ),
-            ),
-          ],
-        ),
+            ],
+          ),
+        ],
         if (overview.coveredCents > 0) ...[
-          const SizedBox(height: LuqaSpacing.lg),
+          const SizedBox(height: LuqaSpacing.md),
           Row(
             children: [
               Icon(Icons.card_giftcard_rounded, size: 15, color: palette.pink),
@@ -278,7 +279,7 @@ class _Headline extends StatelessWidget {
               Expanded(
                 child: Text(
                   '${formatMoney(overview.coveredCents, overview.currency, compact: true)} '
-                  'covered as treats — tracked, never charged.',
+                  'covered as treats',
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
@@ -300,15 +301,10 @@ class _AddExpenseButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     // No busy state: the bill exists on the phone the moment it is saved.
-    return SizedBox(
-      height: 64,
-      child: FilledButton(
-        onPressed: onTap,
-        child: const Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [Text('Add expense'), Icon(Icons.arrow_forward_rounded)],
-        ),
-      ),
+    return FilledButton(
+      style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+      onPressed: onTap,
+      child: const Text('Add expense'),
     );
   }
 }
@@ -345,8 +341,18 @@ class _QuickStart extends StatelessWidget {
             _QuickChip(
               key: ValueKey('quick-group-${group.id}'),
               label: group.name,
-              emoji: group.emoji ?? '👥',
-              colorValue: group.colorValue,
+              mark: group.emoji == null
+                  ? Icon(
+                      Icons.group_outlined,
+                      size: 24,
+                      color: Color(group.colorValue),
+                    )
+                  : PersonAvatar(
+                      name: group.name,
+                      colorValue: group.colorValue,
+                      emoji: group.emoji,
+                      size: 24,
+                    ),
               onTap: () => onPickGroup(group),
             ),
             const SizedBox(width: LuqaSpacing.sm),
@@ -355,8 +361,12 @@ class _QuickStart extends StatelessWidget {
             _QuickChip(
               key: ValueKey('quick-person-${person.id}'),
               label: person.name,
-              emoji: person.emoji,
-              colorValue: person.colorValue,
+              mark: PersonAvatar(
+                name: person.name,
+                colorValue: person.colorValue,
+                emoji: person.emoji,
+                size: 24,
+              ),
               onTap: () => onPickPerson(person),
             ),
             const SizedBox(width: LuqaSpacing.sm),
@@ -370,15 +380,13 @@ class _QuickStart extends StatelessWidget {
 class _QuickChip extends StatelessWidget {
   const _QuickChip({
     required this.label,
-    required this.emoji,
-    required this.colorValue,
+    required this.mark,
     required this.onTap,
     super.key,
   });
 
   final String label;
-  final String? emoji;
-  final int colorValue;
+  final Widget mark;
   final VoidCallback onTap;
 
   @override
@@ -390,7 +398,7 @@ class _QuickChip extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(LuqaRadii.compact),
         child: Container(
-          constraints: const BoxConstraints(minHeight: 44),
+          constraints: const BoxConstraints(minHeight: 48),
           padding: const EdgeInsets.symmetric(
             horizontal: LuqaSpacing.sm,
             vertical: LuqaSpacing.xs,
@@ -402,12 +410,7 @@ class _QuickChip extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              PersonAvatar(
-                name: label,
-                colorValue: colorValue,
-                emoji: emoji,
-                size: 24,
-              ),
+              mark,
               const SizedBox(width: LuqaSpacing.sm),
               Text(
                 label,
@@ -423,23 +426,87 @@ class _QuickChip extends StatelessWidget {
   }
 }
 
-class _SectionHeading extends StatelessWidget {
-  const _SectionHeading({required this.title, this.action, this.onAction});
+/// Who is not square, then the people who are, folded into one quiet row.
+class _Balances extends StatefulWidget {
+  const _Balances({
+    required this.balances,
+    required this.currency,
+    required this.now,
+  });
 
-  final String title;
-  final String? action;
-  final VoidCallback? onAction;
+  final List<PersonBalance> balances;
+  final String currency;
+  final DateTime now;
+
+  @override
+  State<_Balances> createState() => _BalancesState();
+}
+
+class _BalancesState extends State<_Balances> {
+  bool _showSettled = false;
+
+  Widget _row(PersonBalance balance) => BalanceRow(
+    key: ValueKey('balance-${balance.id}'),
+    balance: balance,
+    currency: widget.currency,
+    now: widget.now,
+    onTap: () => context.push('/money/people/${balance.id}'),
+  );
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+    final theme = Theme.of(context);
+    final open = [
+      for (final balance in widget.balances)
+        if (!balance.settled) balance,
+    ];
+    final settled = [
+      for (final balance in widget.balances)
+        if (balance.settled) balance,
+    ];
+    final rows = <Widget>[
+      for (final balance in open) _row(balance),
+      if (settled.isNotEmpty)
+        Semantics(
+          button: true,
+          expanded: _showSettled,
+          child: InkWell(
+            key: const ValueKey('money-settled'),
+            onTap: () => setState(() => _showSettled = !_showSettled),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Settled (${settled.length})',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    _showSettled
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
-        if (action != null)
-          TextButton(onPressed: onAction, child: Text(action!)),
-      ],
+      if (_showSettled)
+        for (final balance in settled) _row(balance),
+    ];
+
+    return SliverPadding(
+      padding: const EdgeInsets.symmetric(horizontal: LuqaSpacing.lg),
+      sliver: SliverList.separated(
+        itemCount: rows.length,
+        separatorBuilder: (context, index) => const Divider(),
+        itemBuilder: (context, index) => rows[index],
+      ),
     );
   }
 }
@@ -526,18 +593,7 @@ class _ExpenseFeed extends ConsumerWidget {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: EdgeInsets.only(
-                  top: index == 0 ? LuqaSpacing.md : LuqaSpacing.xl,
-                  bottom: LuqaSpacing.xs,
-                ),
-                child: Text(
-                  month,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
+              MoneyMonthHeading(month, first: index == 0),
               row,
             ],
           );
@@ -632,7 +688,7 @@ class _MoneySkeleton extends StatelessWidget {
           const SizedBox(height: LuqaSpacing.lg),
           block(6),
           const SizedBox(height: LuqaSpacing.xl),
-          block(64),
+          block(52),
           const SizedBox(height: LuqaSpacing.section),
           block(64),
           const SizedBox(height: LuqaSpacing.sm),

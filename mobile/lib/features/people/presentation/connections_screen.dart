@@ -4,11 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:luqa/design_system/luqa_section_header.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/money/presentation/widgets/person_avatar.dart';
 import 'package:luqa/features/people/application/people_controller.dart';
 import 'package:luqa/features/people/domain/person.dart';
 import 'package:luqa/features/people/presentation/widgets/graph_simulation.dart';
+import 'package:luqa/features/people/presentation/widgets/person_row.dart';
 
 /// The relationship map, as its own route.
 ///
@@ -43,7 +45,7 @@ class ConnectionsScreen extends ConsumerWidget {
           ),
         ],
       ),
-      body: const SafeArea(top: false, child: ConnectionsView(showTitle: true)),
+      body: const SafeArea(top: false, child: ConnectionsView()),
     );
   }
 }
@@ -52,13 +54,12 @@ class ConnectionsScreen extends ConsumerWidget {
 ///
 /// Nothing here is inferred. Bills, messages, and time together can be useful
 /// context, but they cannot decide what a relationship means to somebody.
+///
+/// The graph has the whole lens: no frame around it and nothing written over
+/// it. What it means is said while it is still empty, which is the one time
+/// somebody is asking.
 class ConnectionsView extends ConsumerWidget {
-  const ConnectionsView({this.showTitle = false, super.key});
-
-  /// The route says what it is in an app bar and again in a headline; inside
-  /// the People tab the tab title already did that job, so only the sentence
-  /// about what the graph means is worth repeating.
-  final bool showTitle;
+  const ConnectionsView({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -80,38 +81,9 @@ class ConnectionsView extends ConsumerWidget {
     final theme = Theme.of(context);
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(
-        LuqaSpacing.md,
-        LuqaSpacing.sm,
-        LuqaSpacing.md,
-        LuqaSpacing.md + MediaQuery.paddingOf(context).bottom,
-      ),
+      padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: LuqaSpacing.xs),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (showTitle) ...[
-                  Text(
-                    'Your people, connected',
-                    style: theme.textTheme.headlineLarge,
-                  ),
-                  const SizedBox(height: LuqaSpacing.xs),
-                ],
-                Text(
-                  'Every line is one of your choices. Luqa never '
-                  'infers a relationship.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: LuqaSpacing.md),
           Expanded(
             child: placed.isEmpty
                 ? _EmptyGraph(
@@ -125,33 +97,20 @@ class ConnectionsView extends ConsumerWidget {
                     allPeople: people,
                     onPersonEdit: (person) =>
                         editPerson(context, ref, person.id),
+                    unplacedCount: unplaced.length,
+                    onPlace: () => placeSomeone(context, ref, unplaced),
                   ),
           ),
-          if (unplaced.isNotEmpty && placed.isNotEmpty) ...[
-            const SizedBox(height: LuqaSpacing.sm),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                key: const ValueKey('connections-place-someone'),
-                onPressed: () => placeSomeone(context, ref, unplaced),
-                icon: const Icon(Icons.person_add_alt_1_outlined),
-                label: Text(
-                  unplaced.length == 1
-                      ? 'Place 1 more person'
-                      : 'Place ${unplaced.length} more people',
+          if (state.error != null)
+            Padding(
+              padding: const EdgeInsets.all(LuqaSpacing.lg),
+              child: Text(
+                state.error!,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.error,
                 ),
               ),
             ),
-          ],
-          if (state.error != null) ...[
-            const SizedBox(height: LuqaSpacing.sm),
-            Text(
-              state.error!,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.error,
-              ),
-            ),
-          ],
         ],
       ),
     );
@@ -164,6 +123,7 @@ class ConnectionsView extends ConsumerWidget {
   ) async {
     final personId = await showModalBottomSheet<String>(
       context: context,
+      useRootNavigator: true,
       useSafeArea: true,
       isScrollControlled: true,
       builder: (context) => _PersonPicker(people: people),
@@ -178,6 +138,7 @@ class ConnectionsView extends ConsumerWidget {
     String personId,
   ) => showModalBottomSheet<void>(
     context: context,
+    useRootNavigator: true,
     useSafeArea: true,
     isScrollControlled: true,
     builder: (context) => _RelationshipEditor(personId: personId),
@@ -193,59 +154,67 @@ class _EmptyGraph extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final palette = LuqaPalette.of(context);
-    return Container(
+    final muted = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    return Center(
       key: const ValueKey('connections-empty'),
-      padding: const EdgeInsets.all(LuqaSpacing.xl),
-      decoration: BoxDecoration(
-        color: palette.workingSurface,
-        borderRadius: BorderRadius.circular(LuqaRadii.surface),
-        border: Border.all(color: palette.border),
-      ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 64,
-            height: 64,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primary,
-              shape: BoxShape.circle,
-            ),
-            child: Text(
-              'You',
-              style: theme.textTheme.labelLarge?.copyWith(
-                color: theme.colorScheme.onPrimary,
+      // Scrolls, because large text on a short phone needs more than it has.
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(LuqaSpacing.xl),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 64,
+              height: 64,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: theme.colorScheme.primary,
+                shape: BoxShape.circle,
+              ),
+              child: Text(
+                'You',
+                textScaler: TextScaler.noScaling,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: theme.colorScheme.onPrimary,
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: LuqaSpacing.lg),
-          Text(
-            hasPeople ? 'Start with who feels closest' : 'Nobody to place yet',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.titleLarge,
-          ),
-          const SizedBox(height: LuqaSpacing.sm),
-          Text(
-            hasPeople
-                ? 'Place one person, then build the map at your own pace.'
-                : 'Add someone in People before building your map.',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+            const SizedBox(height: LuqaSpacing.lg),
+            Text(
+              hasPeople
+                  ? 'Start with who feels closest'
+                  : 'Nobody to place yet',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleLarge,
             ),
-          ),
-          if (onPlace != null) ...[
-            const SizedBox(height: LuqaSpacing.xl),
-            FilledButton.icon(
-              key: const ValueKey('connections-start'),
-              onPressed: onPlace,
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Place someone'),
+            const SizedBox(height: LuqaSpacing.sm),
+            Text(
+              hasPeople
+                  ? 'Place one person, then build the map at your own pace.'
+                  : 'Add someone in People before building your map.',
+              textAlign: TextAlign.center,
+              style: muted,
             ),
+            const SizedBox(height: LuqaSpacing.sm),
+            Text(
+              'Every line is one of your choices. Luqa never infers a '
+              'relationship.',
+              textAlign: TextAlign.center,
+              style: muted,
+            ),
+            if (onPlace != null) ...[
+              const SizedBox(height: LuqaSpacing.xl),
+              FilledButton.icon(
+                key: const ValueKey('connections-start'),
+                onPressed: onPlace,
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Place someone'),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -258,11 +227,15 @@ class _ConnectionGraph extends StatefulWidget {
     required this.people,
     required this.allPeople,
     required this.onPersonEdit,
+    required this.unplacedCount,
+    required this.onPlace,
   });
 
   final List<Person> people;
   final List<Person> allPeople;
   final ValueChanged<Person> onPersonEdit;
+  final int unplacedCount;
+  final VoidCallback onPlace;
 
   @override
   State<_ConnectionGraph> createState() => _ConnectionGraphState();
@@ -278,7 +251,13 @@ class _ConnectionGraphState extends State<_ConnectionGraph>
 
   final TransformationController _transformation = TransformationController();
 
-  late final Ticker _ticker = createTicker(_onTick);
+  /// Made up front rather than on first use: with animations off the first use
+  /// was [dispose], and a ticker cannot be made while its widget is going away.
+  late final Ticker _ticker;
+
+  /// The graph's own surface, for turning a touch on the glass into a point
+  /// among the nodes whatever the view has been panned or zoomed to.
+  final GlobalKey _canvasKey = GlobalKey();
 
   GraphSimulation? _simulation;
   List<_GraphEdge> _graphEdges = const [];
@@ -296,9 +275,19 @@ class _ConnectionGraphState extends State<_ConnectionGraph>
 
   bool _labelsVisible = true;
 
+  bool _reduceMotion = false;
+
+  /// Whoever the finger came down on, until it is clear whether it will drag.
+  String? _touchedId;
+
+  /// Whoever is being dragged, and where in them the finger has hold.
+  String? _draggedId;
+  Offset _grip = Offset.zero;
+
   @override
   void initState() {
     super.initState();
+    _ticker = createTicker(_onTick);
     _transformation.addListener(_onViewChanged);
   }
 
@@ -330,14 +319,13 @@ class _ConnectionGraphState extends State<_ConnectionGraph>
 
   @override
   Widget build(BuildContext context) {
-    final palette = LuqaPalette.of(context);
-
     return LayoutBuilder(
       builder: (context, constraints) {
         final viewport = Size(constraints.maxWidth, constraints.maxHeight);
         final canvas = _graphCanvasSize(viewport, widget.people.length);
         final reduceMotion = MediaQuery.disableAnimationsOf(context);
-        _ensureLayout(viewport, canvas, reduceMotion: reduceMotion);
+        _reduceMotion = reduceMotion;
+        _ensureLayout(viewport, canvas);
 
         final relationships = _relationships;
         final graphEdges = _graphEdges;
@@ -366,14 +354,8 @@ class _ConnectionGraphState extends State<_ConnectionGraph>
               'people and ${relationships.length} connections between them. '
               'Pan or zoom the graph, then select a person to inspect their '
               'connections.',
-          child: Container(
+          child: ClipRect(
             key: const ValueKey('connections-graph'),
-            clipBehavior: Clip.antiAlias,
-            decoration: BoxDecoration(
-              color: palette.workingSurface,
-              borderRadius: BorderRadius.circular(LuqaRadii.surface),
-              border: Border.all(color: palette.border),
-            ),
             child: Stack(
               children: [
                 Positioned.fill(
@@ -389,12 +371,19 @@ class _ConnectionGraphState extends State<_ConnectionGraph>
                     // The graph re-frames itself while it is still settling.
                     // The moment somebody moves the view themselves, it is
                     // theirs and nothing moves it again.
-                    onInteractionStart: (_) => _viewAdjusted = true,
+                    onInteractionStart: (_) {
+                      if (!_viewAdjusted) setState(() => _viewAdjusted = true);
+                    },
                     child: SizedBox.fromSize(
+                      key: _canvasKey,
                       size: canvas,
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
-                        onTap: _clearSelection,
+                        onTapUp: (details) =>
+                            switch (_personAt(details.globalPosition)) {
+                              final String near => _select(near),
+                              null => _clearSelection(),
+                            },
                         child: Stack(
                           clipBehavior: Clip.none,
                           children: [
@@ -440,11 +429,15 @@ class _ConnectionGraphState extends State<_ConnectionGraph>
                                     selected?.id == person.id ||
                                     highlightedIds.contains(person.id),
                                 reduceMotion: reduceMotion,
-                                onTap: () => _select(person.id),
-                                onDragStart: () => _startDrag(person.id),
-                                onDragUpdate: (delta) =>
-                                    _moveNode(person.id, delta),
-                                onDragEnd: () => _endDrag(person.id),
+                                onSelect: () => _select(person.id),
+                                onTouch: (at) =>
+                                    _touchedId = _personAt(at) ?? person.id,
+                                onTap: (at) =>
+                                    _select(_personAt(at) ?? person.id),
+                                onDragStart: (at) =>
+                                    _startDrag(_touchedId ?? person.id, at),
+                                onDragUpdate: _moveNode,
+                                onDragEnd: _endDrag,
                               ),
                           ],
                         ),
@@ -452,105 +445,83 @@ class _ConnectionGraphState extends State<_ConnectionGraph>
                     ),
                   ),
                 ),
+                // What is on the glass, said quietly, and how to move it until
+                // somebody has.
                 Positioned(
-                  left: LuqaSpacing.md,
-                  top: LuqaSpacing.md,
+                  left: LuqaSpacing.lg,
+                  right: LuqaSpacing.lg,
+                  top: LuqaSpacing.sm,
                   child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: palette.raised,
-                        borderRadius: BorderRadius.circular(LuqaRadii.control),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: LuqaSpacing.md,
-                          vertical: LuqaSpacing.sm,
-                        ),
-                        child: Text(
-                          '${widget.people.length} people · '
-                          '${relationships.length} '
-                          '${relationships.length == 1 ? 'link' : 'links'}',
-                          style: Theme.of(context).textTheme.labelMedium,
-                        ),
+                    child: Text(
+                      [
+                        '${widget.people.length} '
+                            '${widget.people.length == 1 ? 'person' : 'people'}'
+                            ' · ${relationships.length} '
+                            '${relationships.length == 1 ? 'link' : 'links'}',
+                        if (!_viewAdjusted && selected == null)
+                          'Drag people · Pinch to explore',
+                      ].join('\n'),
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ),
                 ),
+                // Everything that is pressed, along the bottom where a thumb
+                // already is.
                 Positioned(
-                  right: LuqaSpacing.md,
-                  top: LuqaSpacing.md,
-                  child: Material(
-                    color: palette.raised,
-                    borderRadius: BorderRadius.circular(LuqaRadii.control),
-                    clipBehavior: Clip.antiAlias,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          key: const ValueKey('connections-zoom-in'),
-                          tooltip: 'Zoom in',
-                          onPressed: () => _zoomBy(1.25),
-                          icon: const Icon(Icons.add_rounded),
-                        ),
-                        SizedBox(
-                          width: 32,
-                          child: Divider(height: 1, color: palette.border),
-                        ),
-                        IconButton(
-                          key: const ValueKey('connections-fit-view'),
-                          tooltip: 'Fit graph',
-                          onPressed: _fitGraph,
-                          icon: const Icon(Icons.center_focus_strong_outlined),
-                        ),
-                        SizedBox(
-                          width: 32,
-                          child: Divider(height: 1, color: palette.border),
-                        ),
-                        IconButton(
-                          key: const ValueKey('connections-zoom-out'),
-                          tooltip: 'Zoom out',
-                          onPressed: () => _zoomBy(0.8),
-                          icon: const Icon(Icons.remove_rounded),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                Positioned(
-                  left: LuqaSpacing.md,
-                  right: LuqaSpacing.md,
+                  left: LuqaSpacing.lg,
+                  right: LuqaSpacing.lg,
                   bottom: LuqaSpacing.md,
-                  child: selected == null
-                      ? IgnorePointer(
-                          child: Center(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: palette.raised,
-                                borderRadius: BorderRadius.circular(
-                                  LuqaRadii.control,
-                                ),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: LuqaSpacing.md,
-                                  vertical: LuqaSpacing.sm,
-                                ),
-                                child: Text(
-                                  'Drag people · Pinch to explore',
-                                  style: Theme.of(
-                                    context,
-                                  ).textTheme.labelMedium,
-                                ),
-                              ),
-                            ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Expanded(
+                            child: widget.unplacedCount == 0
+                                ? const SizedBox.shrink()
+                                : Align(
+                                    alignment: Alignment.bottomLeft,
+                                    child: TextButton.icon(
+                                      key: const ValueKey(
+                                        'connections-place-someone',
+                                      ),
+                                      onPressed: widget.onPlace,
+                                      icon: const Icon(
+                                        Icons.person_add_alt_1_outlined,
+                                      ),
+                                      label: Text(
+                                        'Place ${widget.unplacedCount} more',
+                                      ),
+                                    ),
+                                  ),
                           ),
-                        )
-                      : _SelectedPersonBar(
+                          _ViewControls(
+                            onZoomIn: () => _zoomBy(1.25),
+                            onFit: () {
+                              // Asking for the frame back hands the view back
+                              // with it.
+                              setState(() => _viewAdjusted = false);
+                              _fitGraph();
+                            },
+                            onZoomOut: () => _zoomBy(0.8),
+                          ),
+                        ],
+                      ),
+                      if (selected != null) ...[
+                        const SizedBox(height: LuqaSpacing.sm),
+                        _SelectedPersonBar(
                           person: selected,
                           connectionCount: _connectionCounts[selected.id] ?? 0,
                           onEdit: () => widget.onPersonEdit(selected),
                           onClose: _clearSelection,
                         ),
+                      ],
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -562,7 +533,7 @@ class _ConnectionGraphState extends State<_ConnectionGraph>
 
   /// Builds the graph and its simulation, and only when something about the
   /// graph actually changed — a rebuild per frame must not restart the layout.
-  void _ensureLayout(Size viewport, Size canvas, {required bool reduceMotion}) {
+  void _ensureLayout(Size viewport, Size canvas) {
     // Cheap enough to compute on every frame of the settling animation, which
     // is what this runs on: reading the people, not walking the edge list and
     // filtering it, and certainly not rebuilding the layout.
@@ -574,9 +545,18 @@ class _ConnectionGraphState extends State<_ConnectionGraph>
             '${person.connections.map((c) => '${c.personId}${c.closeness.value}').join(',')}',
     ].join('|');
 
+    final resized = _viewportSize != viewport;
     _viewportSize = viewport;
     _canvasSize = canvas;
-    if (_layoutSignature == signature) return;
+    if (_reduceMotion && _ticker.isActive) {
+      // Switched off while it was still settling: finish now, out of sight.
+      _ticker.stop();
+      _simulation?.warmUp(400);
+    }
+    if (_layoutSignature == signature) {
+      if (resized) _fitAfterFrame(signature);
+      return;
+    }
     _layoutSignature = signature;
 
     final ids = {for (final person in widget.people) person.id};
@@ -609,20 +589,60 @@ class _ConnectionGraphState extends State<_ConnectionGraph>
             .length,
     };
 
-    _simulation = _buildSimulation(canvas);
-    // Opens on a shape rather than on a knot that untangles itself while
-    // somebody is trying to read it. With animations off there is no settling
-    // to watch, so the whole thing is resolved before the first frame.
-    _simulation!.warmUp(reduceMotion ? 400 : 55);
+    final previous = _simulation;
+    final simulation = _simulation = _buildSimulation(canvas);
+    if (previous == null) {
+      // Opens on a shape rather than on a knot that untangles itself while
+      // somebody is trying to read it. With animations off there is no settling
+      // to watch, so the whole thing is resolved before the first frame.
+      simulation.warmUp(_reduceMotion ? 400 : 55);
+    } else {
+      // One link changed, or one person arrived. Everybody else is where the
+      // owner last saw them — and quite possibly where the owner put them — so
+      // the change settles from there instead of dealing the graph again.
+      simulation.resumeFrom(previous);
+      if (_reduceMotion) simulation.warmUp(400);
+      _followCanvas(simulation.center - previous.center, signature);
+    }
 
     if (!widget.people.any((person) => person.id == _selectedPersonId)) {
       _selectedPersonId = null;
     }
-    _viewAdjusted = false;
+    if (!widget.people.any((person) => person.id == _draggedId)) {
+      _draggedId = null;
+    }
 
-    if (!reduceMotion && !_ticker.isActive) _ticker.start();
+    _wake();
+    _fitAfterFrame(signature);
+  }
+
+  /// Runs the layout until it settles, unless the phone has been asked not to
+  /// move things about.
+  void _wake() {
+    if (!_reduceMotion && !_ticker.isActive) _ticker.start();
+  }
+
+  void _fitAfterFrame(String signature) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _layoutSignature == signature) _fitGraph();
+      if (mounted && !_viewAdjusted && _layoutSignature == signature) {
+        _fitGraph();
+      }
+    });
+  }
+
+  /// Keeps an adjusted view on what it was showing when the room around it
+  /// grows. An unadjusted one is framed afresh anyway.
+  void _followCanvas(Offset moved, String signature) {
+    if (moved == Offset.zero || !_viewAdjusted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _layoutSignature != signature) return;
+      final view = _transformation.value;
+      final scale = view.getMaxScaleOnAxis();
+      final at = view.getTranslation();
+      _transformation.value = _viewMatrix(
+        scale: scale,
+        translation: Offset(at.x, at.y) - moved * scale,
+      );
     });
   }
 
@@ -718,45 +738,86 @@ class _ConnectionGraphState extends State<_ConnectionGraph>
     setState(() => _selectedPersonId = null);
   }
 
-  void _startDrag(String personId) {
+  /// A point on the glass, as a point on the graph.
+  Offset? _onCanvas(Offset global) =>
+      switch (_canvasKey.currentContext?.findRenderObject()) {
+        final RenderBox canvas => canvas.globalToLocal(global),
+        _ => null,
+      };
+
+  /// Whose face a touch at [global] was meant for, if it was near any.
+  ///
+  /// Decided by distance rather than by whichever box is on top. The boxes are
+  /// larger than the faces, so in a group they overlap and the last one drawn
+  /// answered for its neighbours' edges; and zoomed out they are smaller than
+  /// a fingertip, so a touch just beside somebody was a touch on nothing.
+  String? _personAt(Offset global) {
+    final point = _onCanvas(global);
+    if (point == null) return null;
+    // The avatar grows with the text setting, up to the same limit.
+    final textScale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6);
+    final scale = _transformation.value.getMaxScaleOnAxis();
+    final fingertip = kMinInteractiveDimension / 2 / scale;
+
+    String? nearest;
+    var shortest = double.infinity;
+    for (final person in widget.people) {
+      final position = _simulation?.node(person.id)?.position;
+      if (position == null) continue;
+      final face = _avatarSize(person.closeness!) * textScale;
+      final centre = position + Offset(0, _faceTop + face / 2);
+      final distance = (point - centre).distance;
+      // Out to the corner of the square, or a fingertip if that is further.
+      if (distance > math.max(face * 0.71, fingertip)) continue;
+      if (distance < shortest) {
+        shortest = distance;
+        nearest = person.id;
+      }
+    }
+    return nearest;
+  }
+
+  void _startDrag(String personId, Offset global) {
     final node = _simulation?.node(personId);
-    if (node == null) return;
+    final point = _onCanvas(global);
+    if (node == null || point == null) return;
+    _draggedId = personId;
+    _grip = node.position - point;
     setState(() {
       _selectedPersonId = personId;
-      _simulation!
-        ..hold(personId, node.position)
-        ..reheat();
+      _simulation!.hold(personId, node.position);
     });
     // Dragging is the one time the graph is expected to move under the view,
     // so the view stops chasing it.
     _viewAdjusted = true;
-    if (!_ticker.isActive) _ticker.start();
+    _stir(0.4);
   }
 
-  void _moveNode(String personId, Offset viewportDelta) {
-    final simulation = _simulation;
-    final node = simulation?.node(personId);
-    if (simulation == null || node == null) return;
-    final scale = _transformation.value.getMaxScaleOnAxis();
-    final delta = viewportDelta / math.max(scale, _minimumScale);
-    setState(() {
-      simulation
-        ..hold(personId, node.position + delta)
-        ..reheat(to: 0.32);
-    });
-    if (!_ticker.isActive) _ticker.start();
+  /// Puts the dragged person back under the finger, wherever it is now.
+  void _moveNode(Offset global) {
+    final personId = _draggedId;
+    final point = _onCanvas(global);
+    if (personId == null || point == null) return;
+    setState(() => _simulation?.hold(personId, point + _grip));
+    _stir(0.32);
   }
 
-  void _endDrag(String personId) {
-    final simulation = _simulation;
-    if (simulation == null) return;
-    setState(() {
-      simulation
-        ..release(personId)
-        // Enough heat left for their friends to catch up with them.
-        ..reheat(to: 0.25);
-    });
-    if (!_ticker.isActive) _ticker.start();
+  /// Also what is called when a touch turns out to have been a tap, in which
+  /// case nobody was being dragged and nothing should stir.
+  void _endDrag() {
+    final personId = _draggedId;
+    _touchedId = null;
+    _draggedId = null;
+    if (personId == null) return;
+    setState(() => _simulation?.release(personId));
+    // Enough heat left for their friends to catch up with them.
+    _stir(0.25);
+  }
+
+  void _stir(double heat) {
+    if (_reduceMotion) return;
+    _simulation?.reheat(to: heat);
+    _wake();
   }
 
   void _zoomBy(double factor) {
@@ -793,23 +854,76 @@ class _ConnectionGraphState extends State<_ConnectionGraph>
     final occupied = simulation.occupied.inflate(LuqaSpacing.lg);
     if (occupied.width <= 0 || occupied.height <= 0) return;
 
+    // Framed into what the count above and the controls below leave clear,
+    // so nobody opens underneath them — and in from the edges, which no frame
+    // marks any more.
+    const above = 40.0;
+    const below = 64.0;
+    const side = LuqaSpacing.md;
+    final room = Size(
+      math.max(1, _viewportSize.width - side * 2),
+      math.max(1, _viewportSize.height - above - below),
+    );
+
     final scale = math
-        .min(
-          _viewportSize.width / occupied.width,
-          _viewportSize.height / occupied.height,
-        )
+        .min(room.width / occupied.width, room.height / occupied.height)
         .clamp(_minimumScale, 1.0);
 
     _transformation.value = _viewMatrix(
       scale: scale,
       translation: Offset(
-        (_viewportSize.width - occupied.width * scale) / 2 -
+        side +
+            (room.width - occupied.width * scale) / 2 -
             occupied.left * scale,
-        (_viewportSize.height - occupied.height * scale) / 2 -
+        above +
+            (room.height - occupied.height * scale) / 2 -
             occupied.top * scale,
       ),
     );
   }
+}
+
+/// Zoom and fit, one quiet stack.
+class _ViewControls extends StatelessWidget {
+  const _ViewControls({
+    required this.onZoomIn,
+    required this.onFit,
+    required this.onZoomOut,
+  });
+
+  final VoidCallback onZoomIn;
+  final VoidCallback onFit;
+  final VoidCallback onZoomOut;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: LuqaPalette.of(context).raised,
+    borderRadius: BorderRadius.circular(LuqaRadii.control),
+    clipBehavior: Clip.antiAlias,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          key: const ValueKey('connections-zoom-in'),
+          tooltip: 'Zoom in',
+          onPressed: onZoomIn,
+          icon: const Icon(Icons.add_rounded),
+        ),
+        IconButton(
+          key: const ValueKey('connections-fit-view'),
+          tooltip: 'Fit graph',
+          onPressed: onFit,
+          icon: const Icon(Icons.center_focus_strong_outlined),
+        ),
+        IconButton(
+          key: const ValueKey('connections-zoom-out'),
+          tooltip: 'Zoom out',
+          onPressed: onZoomOut,
+          icon: const Icon(Icons.remove_rounded),
+        ),
+      ],
+    ),
+  );
 }
 
 Matrix4 _viewMatrix({required double scale, required Offset translation}) {
@@ -856,7 +970,7 @@ class _OwnerGraphNode extends StatelessWidget {
       child: AnimatedOpacity(
         duration: reduceMotion ? Duration.zero : LuqaMotion.state,
         curve: LuqaMotion.curve,
-        opacity: dimmed ? 0.24 : 1,
+        opacity: dimmed ? 0.45 : 1,
         child: Semantics(
           label: 'You, connected to every person in this graph',
           child: DecoratedBox(
@@ -879,6 +993,11 @@ class _OwnerGraphNode extends StatelessWidget {
   }
 }
 
+/// Where a face starts, measured up from the point its node is laid out at.
+const _faceTop = -40.0 + 5;
+
+double _avatarSize(Closeness closeness) => 38.0 + closeness.value * 3;
+
 class _GraphPersonNode extends StatelessWidget {
   const _GraphPersonNode({
     required this.person,
@@ -888,6 +1007,8 @@ class _GraphPersonNode extends StatelessWidget {
     required this.dimmed,
     required this.showLabel,
     required this.reduceMotion,
+    required this.onSelect,
+    required this.onTouch,
     required this.onTap,
     required this.onDragStart,
     required this.onDragUpdate,
@@ -901,54 +1022,78 @@ class _GraphPersonNode extends StatelessWidget {
   final bool dimmed;
   final bool showLabel;
   final bool reduceMotion;
-  final VoidCallback onTap;
-  final VoidCallback onDragStart;
+
+  /// Chosen by something that knows exactly who it means: a screen reader, or
+  /// a pointer hovering.
+  final VoidCallback onSelect;
+
+  /// The rest are touches, and say where on the glass they were.
+  final ValueChanged<Offset> onTouch;
+  final ValueChanged<Offset> onTap;
+  final ValueChanged<Offset> onDragStart;
   final ValueChanged<Offset> onDragUpdate;
   final VoidCallback onDragEnd;
 
   @override
   Widget build(BuildContext context) {
     final level = person.closeness!;
-    final avatarSize = 38.0 + level.value * 3;
+    final avatarSize = _avatarSize(level);
     final duration = reduceMotion ? Duration.zero : LuqaMotion.state;
+    // Large text needs a wider name and more room below the face; the face
+    // itself stays where the layout put it.
+    final grown = (MediaQuery.textScalerOf(context).scale(1) - 1)
+        .clamp(0.0, 2.0)
+        .toDouble();
+    final width = 100 + grown * 60;
     return Positioned(
-      left: position.dx - 50,
+      left: position.dx - width / 2,
       top: position.dy - 40,
-      width: 100,
-      height: 80,
-      child: AnimatedOpacity(
+      width: width,
+      height: 80 + grown * 60,
+      child: AnimatedScale(
         duration: duration,
         curve: LuqaMotion.curve,
-        opacity: dimmed ? 0.22 : 1,
-        child: AnimatedScale(
-          duration: duration,
-          curve: LuqaMotion.curve,
-          scale: selected ? 1.08 : 1,
-          child: Semantics(
-            button: true,
-            selected: selected,
-            label:
-                '${person.displayName}, ${level.label}, '
-                '$connectionCount '
-                '${connectionCount == 1 ? 'connection' : 'connections'}',
-            hint: 'Tap to show their network. Drag to rearrange.',
-            child: MouseRegion(
-              cursor: SystemMouseCursors.grab,
-              onEnter: (_) => onTap(),
-              child: GestureDetector(
-                key: ValueKey('connection-node-${person.id}'),
-                behavior: HitTestBehavior.translucent,
-                onTap: onTap,
-                onPanStart: (_) => onDragStart(),
-                onPanUpdate: (details) => onDragUpdate(details.delta),
-                onPanEnd: (_) => onDragEnd(),
-                onPanCancel: onDragEnd,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    DecoratedBox(
+        scale: selected ? 1.08 : 1,
+        child: Semantics(
+          button: true,
+          selected: selected,
+          label:
+              '${person.displayName}, ${level.label}, '
+              '$connectionCount '
+              '${connectionCount == 1 ? 'connection' : 'connections'}',
+          hint: 'Tap to show their network. Drag to rearrange.',
+          onTap: onSelect,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.grab,
+            onEnter: (_) => onSelect(),
+            child: GestureDetector(
+              key: ValueKey('connection-node-${person.id}'),
+              behavior: HitTestBehavior.translucent,
+              // A screen reader's tap has no position to go by, so it is
+              // answered above instead.
+              excludeFromSemantics: true,
+              onTapUp: (details) => onTap(details.globalPosition),
+              onPanDown: (details) => onTouch(details.globalPosition),
+              onPanStart: (details) => onDragStart(details.globalPosition),
+              onPanUpdate: (details) => onDragUpdate(details.globalPosition),
+              onPanEnd: (_) => onDragEnd(),
+              onPanCancel: onDragEnd,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Somebody outside the chosen network steps back by their
+                  // face, not by their name: a name faded with it could not
+                  // be read.
+                  AnimatedOpacity(
+                    duration: duration,
+                    curve: LuqaMotion.curve,
+                    opacity: dimmed ? 0.35 : 1,
+                    child: DecoratedBox(
                       decoration: BoxDecoration(
-                        shape: BoxShape.circle,
+                        // Follows the face at the distance of its padding.
+                        borderRadius: BorderRadius.circular(
+                          LuqaRadii.compact + 5,
+                        ),
                         border: Border.all(
                           color: selected
                               ? Theme.of(context).colorScheme.primary
@@ -958,32 +1103,44 @@ class _GraphPersonNode extends StatelessWidget {
                       ),
                       child: Padding(
                         padding: const EdgeInsets.all(3),
-                        child: PersonAvatar(
-                          name: person.name,
-                          colorValue: person.colorValue,
-                          emoji: person.emoji,
-                          size: avatarSize,
+                        // Opaque behind the tint, so the lines meeting here
+                        // stop at the face instead of crossing it.
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).scaffoldBackgroundColor,
+                            borderRadius: BorderRadius.circular(
+                              LuqaRadii.compact,
+                            ),
+                          ),
+                          child: PersonAvatar(
+                            name: person.name,
+                            colorValue: person.colorValue,
+                            emoji: person.emoji,
+                            size: avatarSize,
+                          ),
                         ),
                       ),
                     ),
-                    const SizedBox(height: LuqaSpacing.xxs),
-                    AnimatedOpacity(
-                      duration: duration,
-                      curve: LuqaMotion.curve,
-                      opacity: showLabel ? 1 : 0,
-                      child: Text(
-                        person.displayName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(
-                              fontWeight: selected ? FontWeight.w700 : null,
-                            ),
+                  ),
+                  const SizedBox(height: LuqaSpacing.xxs),
+                  AnimatedOpacity(
+                    duration: duration,
+                    curve: LuqaMotion.curve,
+                    opacity: showLabel ? 1 : 0,
+                    child: Text(
+                      person.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: dimmed
+                            ? Theme.of(context).colorScheme.onSurfaceVariant
+                            : null,
+                        fontWeight: selected ? FontWeight.w700 : null,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -1057,7 +1214,7 @@ class _ConnectionsPainter extends CustomPainter {
       if (selected) {
         alpha = 0.75;
       } else if (unrelated) {
-        alpha = 0.035;
+        alpha = 0.08;
       } else if (edge.isOwnerRelationship) {
         // Just enough to read as attached, not enough to add to the tangle.
         alpha = 0.055 + strength * 0.012;
@@ -1128,7 +1285,7 @@ class _SelectedPersonBar extends StatelessWidget {
                 children: [
                   Text(
                     person.displayName,
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelLarge,
                   ),
@@ -1136,7 +1293,7 @@ class _SelectedPersonBar extends StatelessWidget {
                     '$connectionCount '
                     '${connectionCount == 1 ? 'connection' : 'connections'} · '
                     '${person.closeness!.label} to you',
-                    maxLines: 1,
+                    maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -1256,6 +1413,12 @@ class _RelationshipEditorState extends ConsumerState<_RelationshipEditor> {
             !connectedIds.contains(other.id))
           other,
     ];
+    // Somebody chosen a moment ago can be linked, unplaced or deleted by a
+    // sync before a level is picked, and a dropdown may not be set to somebody
+    // it does not list.
+    final newPersonId = candidates.any((other) => other.id == _newPersonId)
+        ? _newPersonId
+        : null;
 
     return DraggableScrollableSheet(
       expand: false,
@@ -1385,7 +1548,7 @@ class _RelationshipEditorState extends ConsumerState<_RelationshipEditor> {
           else ...[
             DropdownButtonFormField<String>(
               key: const ValueKey('connections-add-person'),
-              initialValue: _newPersonId,
+              initialValue: newPersonId,
               decoration: const InputDecoration(labelText: 'Add a connection'),
               items: [
                 for (final candidate in candidates)
@@ -1396,7 +1559,7 @@ class _RelationshipEditorState extends ConsumerState<_RelationshipEditor> {
               ],
               onChanged: (value) => setState(() => _newPersonId = value),
             ),
-            if (_newPersonId != null) ...[
+            if (newPersonId != null) ...[
               const SizedBox(height: LuqaSpacing.md),
               Text(
                 'How close are they to each other?',
@@ -1412,12 +1575,11 @@ class _RelationshipEditorState extends ConsumerState<_RelationshipEditor> {
                       key: ValueKey('connections-add-level-${level.value}'),
                       label: Text(level.label),
                       onPressed: () async {
-                        final otherId = _newPersonId!;
                         final saved = await ref
                             .read(peopleControllerProvider.notifier)
                             .setConnection(
                               firstPersonId: person.id,
-                              secondPersonId: otherId,
+                              secondPersonId: newPersonId,
                               closeness: level,
                             );
                         if (saved && mounted) {
@@ -1458,15 +1620,21 @@ class _ConnectionRow extends StatelessWidget {
       ),
       title: Text(other.displayName),
       subtitle: Text(edge.closeness.label),
-      trailing: PopupMenuButton<Closeness?>(
+      // Wrapped, because a menu takes a null choice to mean it was dismissed
+      // and tells nobody — which made removing a link the one item that did
+      // nothing.
+      trailing: PopupMenuButton<({Closeness? level})>(
         key: ValueKey('connection-edit-${person.id}-${other.id}'),
         tooltip: 'Edit connection',
-        onSelected: onChanged,
+        onSelected: (choice) => onChanged(choice.level),
         itemBuilder: (context) => [
           for (final level in Closeness.values.reversed)
-            PopupMenuItem(value: level, child: Text(level.label)),
+            PopupMenuItem(value: (level: level), child: Text(level.label)),
           const PopupMenuDivider(),
-          const PopupMenuItem(value: null, child: Text('Remove connection')),
+          const PopupMenuItem(
+            value: (level: null),
+            child: Text('Remove connection'),
+          ),
         ],
       ),
     );
@@ -1488,6 +1656,47 @@ class _RelationshipEdge {
       first.id == personId || second.id == personId;
 
   Person other(String personId) => first.id == personId ? second : first;
+}
+
+/// Who somebody is connected to, on their own page. The links are the ones
+/// drawn in the graph, and are changed in the same editor.
+class PersonConnectionsSection extends ConsumerWidget {
+  const PersonConnectionsSection({required this.person, super.key});
+
+  final Person person;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final listed = ref.watch(peopleControllerProvider).listed;
+    final connected = [
+      for (final edge in _relationshipEdges([
+        ...listed,
+        // An archived person is not listed, and still has their own links.
+        if (person.archived) person,
+      ]))
+        if (edge.contains(person.id)) edge,
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        LuqaSectionHeader(
+          'Connections',
+          actionLabel: connected.isEmpty ? 'Connect' : 'Edit',
+          onAction: () => ConnectionsView.editPerson(context, ref, person.id),
+        ),
+        ...dividedRows([
+          for (final edge in connected)
+            PersonRow(
+              key: ValueKey('linked-${edge.other(person.id).id}'),
+              person: edge.other(person.id),
+              detail: edge.closeness.label,
+              onTap: () => context.push('/people/${edge.other(person.id).id}'),
+            ),
+        ]),
+      ],
+    );
+  }
 }
 
 List<_RelationshipEdge> _relationshipEdges(List<Person> people) {

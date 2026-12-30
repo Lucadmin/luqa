@@ -8,14 +8,10 @@ import 'package:luqa/features/habits/domain/habit_day.dart';
 import 'package:luqa/features/habits/presentation/habit_formatters.dart';
 import 'package:luqa/features/habits/presentation/widgets/habit_ring.dart';
 
-/// How much room the control has: a full row, or a chip on the Today strip.
-enum HabitControlSize { card, compact }
-
 /// What a tap on a habit does next, decided once.
 ///
-/// The chip on the timeline strip makes its whole surface the target rather
-/// than the ring at its end, so the same decision has to be reachable from two
-/// places. It lives here so there is one answer to "what does tapping this
+/// The ring on the timeline strip and the control on a habit's row are two
+/// widgets with one gesture. It lives here so there is one answer to "what does tapping this
 /// habit mean", not one per widget that offers the gesture.
 class HabitAction {
   const HabitAction({
@@ -80,25 +76,15 @@ class HabitControl extends StatelessWidget {
     required this.day,
     required this.now,
     required this.actions,
-    this.size = HabitControlSize.card,
-    this.interactive = true,
     super.key,
   });
 
   final HabitDay day;
   final DateTime now;
   final HabitActions actions;
-  final HabitControlSize size;
 
-  /// Whether the control carries the gesture itself.
-  ///
-  /// False on the timeline strip, where the whole chip is the target: two
-  /// nested ink wells would fight over the same tap, and the outer one is the
-  /// bigger, better target.
-  final bool interactive;
-
-  double get _diameter => size == HabitControlSize.card ? 42 : 28;
-  double get _glyph => size == HabitControlSize.card ? 20 : 14;
+  static const _diameter = 42.0;
+  static const _glyph = 20.0;
 
   @override
   Widget build(BuildContext context) {
@@ -110,52 +96,37 @@ class HabitControl extends StatelessWidget {
   }
 
   Widget _control(Color color) => switch (day.habit.goalType) {
-      HabitGoalType.task => _TaskCheck(
-        day: day,
-        color: color,
-        diameter: _diameter,
-        glyph: _glyph,
-        action: interactive ? actions.primaryFor(day) : null,
-      ),
-      HabitGoalType.count => _CountRing(
-        day: day,
-        now: now,
-        color: color,
-        diameter: _diameter,
-        glyph: _glyph,
-        compact: size == HabitControlSize.compact,
-        action: interactive ? actions.primaryFor(day) : null,
-      ),
-      HabitGoalType.time => _TimerRing(
-        day: day,
-        now: now,
-        color: color,
-        diameter: _diameter,
-        glyph: _glyph,
-        action: interactive ? actions.primaryFor(day) : null,
-      ),
-    };
+    HabitGoalType.task => _TaskCheck(
+      day: day,
+      color: color,
+      action: actions.primaryFor(day),
+    ),
+    HabitGoalType.count => _CountRing(
+      day: day,
+      now: now,
+      color: color,
+      action: actions.primaryFor(day),
+    ),
+    HabitGoalType.time => _TimerRing(
+      day: day,
+      now: now,
+      color: color,
+      action: actions.primaryFor(day),
+    ),
+  };
 }
 
 /// The shared press behaviour: a haptic, and a target no smaller than a thumb.
 ///
-/// The ring itself stays the size the layout asked for; the tap area around it
-/// grows to 48 regardless, so a 28px chip control is still comfortably
-/// hittable at the edge of a scrolling strip.
-///
-/// With no [action] the control is drawn and nothing else — the gesture belongs
-/// to something larger around it, and its semantics with it.
+/// The ring is drawn smaller than the 48 the tap area around it takes.
 class _Tappable extends StatelessWidget {
   const _Tappable({required this.action, required this.child});
 
-  final HabitAction? action;
+  final HabitAction action;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final action = this.action;
-    if (action == null) return child;
-
     final onLongPress = action.onLongPress;
     return Semantics(
       button: true,
@@ -186,16 +157,12 @@ class _TaskCheck extends StatelessWidget {
   const _TaskCheck({
     required this.day,
     required this.color,
-    required this.diameter,
-    required this.glyph,
     required this.action,
   });
 
   final HabitDay day;
   final Color color;
-  final double diameter;
-  final double glyph;
-  final HabitAction? action;
+  final HabitAction action;
 
   @override
   Widget build(BuildContext context) {
@@ -206,25 +173,20 @@ class _TaskCheck extends StatelessWidget {
       child: AnimatedContainer(
         duration: LuqaMotion.state,
         curve: LuqaMotion.curve,
-        width: diameter,
-        height: diameter,
+        width: HabitControl._diameter,
+        height: HabitControl._diameter,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: done ? color : Colors.transparent,
-          border: Border.all(
-            color: done ? color : palette.border,
-            width: 2,
-          ),
+          border: Border.all(color: done ? color : palette.border, width: 2),
         ),
         child: Icon(
           Icons.check_rounded,
-          size: glyph,
+          size: HabitControl._glyph,
           weight: 700,
           // The tick is always drawn, and only its opacity moves: the circle
           // fills and the mark arrives together rather than one after it.
-          color: done
-              ? _onColor(context, color)
-              : Colors.transparent,
+          color: done ? _onColor(context, color) : Colors.transparent,
         ),
       ),
     );
@@ -236,19 +198,13 @@ class _CountRing extends StatelessWidget {
     required this.day,
     required this.now,
     required this.color,
-    required this.diameter,
-    required this.glyph,
-    required this.compact,
     required this.action,
   });
 
   final HabitDay day;
   final DateTime now;
   final Color color;
-  final double diameter;
-  final double glyph;
-  final bool compact;
-  final HabitAction? action;
+  final HabitAction action;
 
   @override
   Widget build(BuildContext context) {
@@ -261,18 +217,28 @@ class _CountRing extends StatelessWidget {
       child: HabitRing(
         fraction: day.liveFraction(now),
         color: color,
-        size: diameter,
+        size: HabitControl._diameter,
         child: done
-            ? Icon(Icons.check_rounded, size: glyph, weight: 700, color: color)
-            : Text(
-                compact ? '${day.count}' : '${day.count}/$target',
-                style: (compact
-                        ? theme.textTheme.labelSmall
-                        : theme.textTheme.labelMedium)
-                    ?.copyWith(
+            ? Icon(
+                Icons.check_rounded,
+                size: HabitControl._glyph,
+                weight: 700,
+                color: color,
+              )
+            // Shrunk to the ring: a three-digit target or large system text
+            // must not spill over the arc that frames it.
+            : Padding(
+                padding: const EdgeInsets.all(5),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    '${day.count}/$target',
+                    style: theme.textTheme.labelMedium?.copyWith(
                       fontFeatures: const [FontFeature.tabularFigures()],
                       fontWeight: FontWeight.w700,
                     ),
+                  ),
+                ),
               ),
       ),
     );
@@ -284,17 +250,13 @@ class _TimerRing extends StatelessWidget {
     required this.day,
     required this.now,
     required this.color,
-    required this.diameter,
-    required this.glyph,
     required this.action,
   });
 
   final HabitDay day;
   final DateTime now;
   final Color color;
-  final double diameter;
-  final double glyph;
-  final HabitAction? action;
+  final HabitAction action;
 
   @override
   Widget build(BuildContext context) {
@@ -311,8 +273,8 @@ class _TimerRing extends StatelessWidget {
       child: HabitRing(
         fraction: day.liveFraction(now),
         color: color,
-        size: diameter,
-        child: Icon(icon, size: glyph, color: color, weight: 700),
+        size: HabitControl._diameter,
+        child: Icon(icon, size: HabitControl._glyph, color: color, weight: 700),
       ),
     );
   }

@@ -4,17 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/gym/domain/gym_models.dart';
 
+/// An exercise's best estimated max over time. Takes no room at all until
+/// there are two workouts to draw a line between.
 class ProgressSparkline extends StatelessWidget {
-  const ProgressSparkline({
-    required this.points,
-    this.height = 72,
-    this.showEmptyLabel = true,
-    super.key,
-  });
+  const ProgressSparkline({required this.points, this.height = 48, super.key});
 
   final List<GymExercisePoint> points;
   final double height;
-  final bool showEmptyLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -22,37 +18,31 @@ class ProgressSparkline extends StatelessWidget {
         .map((point) => point.bestOneRepMax)
         .whereType<double>()
         .toList(growable: false);
-    if (values.length < 2) {
-      return SizedBox(
-        height: height,
-        child: showEmptyLabel
-            ? Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  values.isEmpty
-                      ? 'Your progress line starts here.'
-                      : 'One more workout will start the line.',
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              )
-            : null,
-      );
-    }
-    return Semantics(
-      label: 'Progress over ${values.length} workouts',
-      image: true,
-      child: SizedBox(
-        height: height,
-        width: double.infinity,
-        child: CustomPaint(
-          painter: _SparklinePainter(
-            values: values,
-            color: Theme.of(context).colorScheme.primary,
-            rule: LuqaPalette.of(context).border,
+    if (values.length < 2) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: LuqaSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Progress over ${values.length} workouts',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
-        ),
+          const SizedBox(height: LuqaSpacing.sm),
+          SizedBox(
+            height: height,
+            child: CustomPaint(
+              painter: _SparklinePainter(
+                values: values,
+                color: theme.colorScheme.primary,
+                rule: LuqaPalette.of(context).border,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

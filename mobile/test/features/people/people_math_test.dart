@@ -28,7 +28,10 @@ void main() {
     test('counts to this year while the day is still ahead', () {
       const birthday = Birthday(month: 9, day: 4, year: 1997);
       expect(birthday.daysUntil(DateTime(2026, 8, 27)), 8);
-      expect(birthday.nextOccurrence(DateTime(2026, 8, 27)), DateTime(2026, 9, 4));
+      expect(
+        birthday.nextOccurrence(DateTime(2026, 8, 27)),
+        DateTime(2026, 9, 4),
+      );
     });
 
     test('the birthday itself is zero days away, not a year', () {
@@ -38,7 +41,10 @@ void main() {
 
     test('rolls to next year once the day has passed', () {
       const birthday = Birthday(month: 3, day: 14, year: 1990);
-      expect(birthday.nextOccurrence(DateTime(2026, 8, 27)), DateTime(2027, 3, 14));
+      expect(
+        birthday.nextOccurrence(DateTime(2026, 8, 27)),
+        DateTime(2027, 3, 14),
+      );
       expect(birthday.ageOnNext(DateTime(2026, 8, 27)), 37);
     });
 
@@ -48,7 +54,10 @@ void main() {
       // decision rather than something DateTime does behind our backs.
       expect(birthday.nextOccurrence(DateTime(2027, 1, 1)), DateTime(2027, 3));
       // 2028 is a leap year and the real day is available.
-      expect(birthday.nextOccurrence(DateTime(2028, 1, 1)), DateTime(2028, 2, 29));
+      expect(
+        birthday.nextOccurrence(DateTime(2028, 1, 1)),
+        DateTime(2028, 2, 29),
+      );
     });
 
     test('offers no age without a birth year', () {
@@ -73,7 +82,11 @@ void main() {
 
     test('leaves archived people out', () {
       final people = [
-        person('gone', birthday: const Birthday(month: 9, day: 4), archived: true),
+        person(
+          'gone',
+          birthday: const Birthday(month: 9, day: 4),
+          archived: true,
+        ),
       ];
       expect(upcomingBirthdays(people, now), isEmpty);
     });
@@ -84,16 +97,8 @@ void main() {
 
     test('lists only people past their own cadence', () {
       final people = [
-        person(
-          'overdue',
-          cadenceDays: 30,
-          lastSeenAt: DateTime(2026, 6, 1),
-        ),
-        person(
-          'fine',
-          cadenceDays: 90,
-          lastSeenAt: DateTime(2026, 8, 1),
-        ),
+        person('overdue', cadenceDays: 30, lastSeenAt: DateTime(2026, 6, 1)),
+        person('fine', cadenceDays: 90, lastSeenAt: DateTime(2026, 8, 1)),
         // No cadence at all: never a duty, never on the list.
         person('unrhythmed', lastSeenAt: DateTime(2020, 1, 1)),
       ];
@@ -114,10 +119,10 @@ void main() {
         // actually being neglected.
         person('monthly', cadenceDays: 30, lastSeenAt: DateTime(2026, 4, 27)),
       ];
-      expect(
-        overdueContacts(people, now).map((c) => c.person.id),
-        ['monthly', 'yearly'],
-      );
+      expect(overdueContacts(people, now).map((c) => c.person.id), [
+        'monthly',
+        'yearly',
+      ]);
     });
   });
 
@@ -207,7 +212,12 @@ void main() {
         person(
           'b',
           places: const [
-            PersonPlace(id: 'p4', label: 'Home', city: ' munich ', country: 'DE'),
+            PersonPlace(
+              id: 'p4',
+              label: 'Home',
+              city: ' munich ',
+              country: 'DE',
+            ),
           ],
         ),
       ]);
@@ -391,11 +401,7 @@ void main() {
 
     // With the timeline consulted, he was seen last week.
     expect(
-      overdueContacts(
-        [jonas],
-        now,
-        lastSeen: (_) => DateTime(2026, 8, 20),
-      ),
+      overdueContacts([jonas], now, lastSeen: (_) => DateTime(2026, 8, 20)),
       isEmpty,
     );
   });

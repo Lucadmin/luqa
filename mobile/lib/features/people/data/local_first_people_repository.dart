@@ -4,6 +4,7 @@ import 'package:luqa/core/id/local_id.dart';
 import 'package:luqa/core/sync/outbox.dart';
 import 'package:luqa/features/money/data/money_local_store.dart';
 import 'package:luqa/features/money/data/money_outbox.dart';
+import 'package:luqa/features/people/data/pending_person_writes.dart';
 import 'package:luqa/features/people/data/people_repository.dart';
 import 'package:luqa/features/people/data/people_sync_service.dart';
 import 'package:luqa/features/people/domain/city_candidate.dart';
@@ -55,25 +56,34 @@ class LocalFirstPeopleRepository implements PeopleRepository {
   @override
   Future<List<Person>> loadPeople() async {
     await queue.ready;
-    unawaited(_refresh());
-    return store.people();
+    return _people();
   }
 
   @override
   Future<Person> loadPerson(String id) async {
     await queue.ready;
-    return _require(id);
+    return _require(await resolve(id));
   }
 
-  /// Pulls what changed, quietly. A failure is not surfaced: the cached people
-  /// are still the best answer available, and the screen already has them.
-  Future<void> _refresh() async {
-    try {
-      await sync.pull();
-    } on Object {
-      // Deliberately swallowed. The queue reports its own trouble.
-    }
-  }
+  /// Catches up with the server. Kept apart from the reads because it is not
+  /// on the path between a tap and the screen — and because whoever asks for
+  /// it has to read again afterwards to show what it brought.
+  Future<void> pull() => sync.pull();
+
+  /// Sends whatever is waiting, so that a pull which follows is not answered
+  /// with a copy from before it.
+  Future<void> send() => queue.sync();
+
+  /// The id [id] became, if the server matched somebody added here to one it
+  /// already had while a screen was still holding the invented id.
+  Future<String> resolve(String id) async =>
+      (await store.resolve('person', id))!;
+
+  /// This device's rows, with whatever is still queued laid back over them.
+  Future<List<Person>> _people() async => [
+    for (final person in await store.people())
+      withPendingWrites(person, queue.pending),
+  ];
 
   // ---------------------------------------------------------------- writes
 
@@ -88,6 +98,21 @@ class LocalFirstPeopleRepository implements PeopleRepository {
     unawaited(queue.sync());
   }
 
+  Future<void> _lastWrite = Future.value();
+
+  /// Runs one write at a time.
+  ///
+  /// An edit reads the person, changes one thing and writes the whole person
+  /// back, waiting on the disk in between. Two overlapping — a note saved and
+  /// a box ticked in the same breath — each wrote back a copy from before the
+  /// other, and the first one's change was gone from the device.
+  Future<T> _inTurn<T>(Future<T> Function() write) {
+    final result = _lastWrite.then((_) => write());
+    // The next in line waits for this one to finish, not for it to succeed.
+    _lastWrite = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
   /// Applies a change to the local person and queues the write that will make
   /// it real. Returns the person as the screen should now see them.
   ///
@@ -97,28 +122,41 @@ class LocalFirstPeopleRepository implements PeopleRepository {
     String id,
     MoneyMutation Function(Person person) mutation,
     Person Function(Person person) apply,
+  ) => _inTurn(() => _editNow(id, mutation, apply));
+
+  Future<Person> _editNow(
+    String id,
+    MoneyMutation Function(Person person) mutation,
+    Person Function(Person person) apply,
   ) async {
     await queue.ready;
-    final person = await _require(id);
+    // Mutations take their id from the person rather than from the caller,
+    // whose copy of it may have been replaced since.
+    final person = await _require(await resolve(id));
     final updated = apply(person);
     await _write(mutation(person), () => store.putPerson(updated));
     return updated;
   }
 
   Future<Person> _require(String id) async {
-    for (final person in await store.people()) {
+    for (final person in await _people()) {
       if (person.id == id) return person;
     }
     throw StateError('No person $id');
   }
 
   @override
-  Future<Person> createPerson({String? id, required PersonWrite write}) async {
+  Future<Person> createPerson({String? id, required PersonWrite write}) =>
+      _inTurn(() => _createNow(id: id, write: write));
+
+  Future<Person> _createNow({String? id, required PersonWrite write}) async {
     await queue.ready;
     // Adding someone this device already knows by name is the same person, not
     // a second row for the server to merge — the same rule the API applies.
-    for (final person in await store.people()) {
-      if (person.name.toLowerCase() == write.name.toLowerCase()) return person;
+    for (final person in await _people()) {
+      if (person.name.toLowerCase() == write.name.toLowerCase()) {
+        return _welcomeBack(person, write);
+      }
     }
 
     final person = Person(
@@ -138,6 +176,57 @@ class LocalFirstPeopleRepository implements PeopleRepository {
       () => store.putPerson(person),
     );
     return person;
+  }
+
+  /// Answers an "add" with the person who was already here.
+  ///
+  /// Somebody archived comes back, or adding them would look like nothing had
+  /// happened. What was typed fills the blanks and overwrites nothing: the
+  /// record already on file is older than this sheet, not worth less than it.
+  Future<Person> _welcomeBack(Person person, PersonWrite write) async {
+    final nickname = person.nickname == null ? write.nickname : null;
+    final birthday = person.birthday == null ? write.birthday : null;
+    final cadenceDays = person.cadenceDays == null ? write.cadenceDays : null;
+    if (!person.archived &&
+        nickname == null &&
+        birthday == null &&
+        cadenceDays == null) {
+      return person;
+    }
+    final update = UpdatePerson(
+      personId: person.id,
+      archived: person.archived ? false : null,
+      nickname: nickname,
+      birthday: birthday,
+      cadenceDays: cadenceDays,
+      queuedAt: _now(),
+    );
+    return _editNow(person.id, (_) => update, update.applyTo);
+  }
+
+  /// The links worth keeping out of [connections].
+  ///
+  /// The server takes the list whole or refuses it whole, and a refusal is
+  /// final. One entry pointing at somebody since deleted — which nothing
+  /// cleans up, because links live on the other person — was enough to throw
+  /// away every later edit to these links.
+  Future<List<PersonConnection>> _sendable(
+    String ownerId,
+    List<PersonConnection> connections,
+  ) async {
+    final known = {for (final person in await store.people()) person.id};
+    // Keyed by who it points at, so that two entries which became the same
+    // person when an id was merged are one, and the newer one.
+    final byPerson = <String, PersonConnection>{};
+    for (final connection in connections) {
+      final personId = await resolve(connection.personId);
+      if (personId == ownerId || !known.contains(personId)) continue;
+      byPerson[personId] = PersonConnection(
+        personId: personId,
+        closeness: connection.closeness,
+      );
+    }
+    return byPerson.values.toList(growable: false);
   }
 
   @override
@@ -162,10 +251,10 @@ class LocalFirstPeopleRepository implements PeopleRepository {
     bool clearLastSeen = false,
     List<PersonConnection>? connections,
     bool? archived,
-  }) => _edit(
-    id,
-    (person) => UpdatePerson(
-      personId: id,
+  }) => _inTurn(() async {
+    final personId = await resolve(id);
+    final update = UpdatePerson(
+      personId: personId,
       name: name,
       colorValue: colorValue,
       emoji: emoji,
@@ -183,55 +272,62 @@ class LocalFirstPeopleRepository implements PeopleRepository {
       clearCloseness: clearCloseness,
       lastSeenAt: lastSeenAt,
       clearLastSeen: clearLastSeen,
-      connections: connections,
+      connections: connections == null
+          ? null
+          : await _sendable(personId, connections),
       archived: archived,
       queuedAt: _now(),
-    ),
-    (person) => person.copyWith(
-      name: name,
-      colorValue: colorValue,
-      emoji: emoji,
-      clearEmoji: clearEmoji,
-      defaultPercent: defaultPercent,
-      clearDefaultPercent: clearDefaultPercent,
-      order: order,
-      nickname: nickname,
-      clearNickname: clearNickname,
-      birthday: birthday,
-      clearBirthday: clearBirthday,
-      cadenceDays: cadenceDays,
-      clearCadence: clearCadence,
-      closeness: closeness,
-      clearCloseness: clearCloseness,
-      lastSeenAt: lastSeenAt,
-      clearLastSeen: clearLastSeen,
-      connections: connections,
-      archived: archived,
-    ),
-  );
+    );
+    return _editNow(personId, (_) => update, update.applyTo);
+  });
 
   @override
-  Future<void> deletePerson(String id) async {
+  Future<void> deletePerson(String id) => _inTurn(() async {
     await queue.ready;
+    final personId = await resolve(id);
+
+    // A link to them that has not been sent yet must not be sent any more. If
+    // they were only ever on this device the server will never have heard of
+    // them, and it refuses the whole edit the link is part of.
+    final linking = {
+      for (final pending in queue.pending)
+        if (pending is UpdatePerson &&
+            pending.personId != personId &&
+            (pending.connections?.any((link) => link.personId == personId) ??
+                false))
+          pending.personId,
+    };
+    for (final otherId in linking) {
+      final unlinked = UpdatePerson(
+        personId: otherId,
+        connections: [
+          for (final link in (await _require(otherId)).connections)
+            if (link.personId != personId) link,
+        ],
+        queuedAt: _now(),
+      );
+      await _editNow(otherId, (_) => unlinked, unlinked.applyTo);
+    }
+
     await _write(
-      DeletePerson(personId: id, queuedAt: _now()),
+      DeletePerson(personId: personId, queuedAt: _now()),
       // Marked removed rather than dropped: the row has to stay out of every
       // read while the delete is still in the queue, and be forgotten for real
       // only once the server has confirmed it.
-      () => store.remove('person', id),
+      () => store.remove('person', personId),
     );
-  }
+  });
 
   @override
   Future<Person> markSeen(String id, DateTime when) => _edit(
     id,
     (person) => MarkPersonSeen(
-      personId: id,
+      personId: person.id,
       personName: person.displayName,
       seenAt: when,
       queuedAt: _now(),
     ),
-    (person) => person.copyWith(lastSeenAt: when),
+    (person) => person.copyWith(lastSeenAt: latestOf(person, when)),
   );
 
   @override
@@ -246,7 +342,7 @@ class LocalFirstPeopleRepository implements PeopleRepository {
     return _edit(
       personId,
       (person) => AddPersonNote(
-        personId: personId,
+        personId: person.id,
         personName: person.displayName,
         noteId: noteId,
         body: body,
@@ -280,7 +376,7 @@ class LocalFirstPeopleRepository implements PeopleRepository {
   }) => _edit(
     personId,
     (person) => UpdatePersonNote(
-      personId: personId,
+      personId: person.id,
       personName: person.displayName,
       noteId: noteId,
       body: body,
@@ -288,19 +384,7 @@ class LocalFirstPeopleRepository implements PeopleRepository {
       queuedAt: _now(),
     ),
     (person) => person.copyWith(
-      notes: [
-        for (final note in person.notes)
-          if (note.id == noteId)
-            PersonNote(
-              id: note.id,
-              body: body ?? note.body,
-              createdAt: note.createdAt,
-              pinned: pinned ?? note.pinned,
-              happenedOn: note.happenedOn,
-            )
-          else
-            note,
-      ],
+      notes: editedNotes(person.notes, noteId, body: body, pinned: pinned),
     ),
   );
 
@@ -308,7 +392,7 @@ class LocalFirstPeopleRepository implements PeopleRepository {
   Future<Person> removeNote(String personId, String noteId) => _edit(
     personId,
     (person) => RemovePersonNote(
-      personId: personId,
+      personId: person.id,
       personName: person.displayName,
       noteId: noteId,
       queuedAt: _now(),
@@ -332,7 +416,7 @@ class LocalFirstPeopleRepository implements PeopleRepository {
     return _edit(
       personId,
       (person) => AddPersonGift(
-        personId: personId,
+        personId: person.id,
         personName: person.displayName,
         giftId: giftId,
         idea: idea,
@@ -356,33 +440,21 @@ class LocalFirstPeopleRepository implements PeopleRepository {
   }) => _edit(
     personId,
     (person) => SetGiftGiven(
-      personId: personId,
+      personId: person.id,
       personName: person.displayName,
       giftId: giftId,
       givenAt: givenAt,
       queuedAt: _now(),
     ),
-    (person) => person.copyWith(
-      gifts: [
-        for (final gift in person.gifts)
-          if (gift.id == giftId)
-            GiftIdea(
-              id: gift.id,
-              idea: gift.idea,
-              url: gift.url,
-              givenAt: givenAt,
-            )
-          else
-            gift,
-      ],
-    ),
+    (person) =>
+        person.copyWith(gifts: givenGifts(person.gifts, giftId, givenAt)),
   );
 
   @override
   Future<Person> removeGift(String personId, String giftId) => _edit(
     personId,
     (person) => RemovePersonGift(
-      personId: personId,
+      personId: person.id,
       personName: person.displayName,
       giftId: giftId,
       queuedAt: _now(),
@@ -424,7 +496,7 @@ class LocalFirstPeopleRepository implements PeopleRepository {
         // are they".
         final primary = isPrimary || person.places.isEmpty;
         return AddPersonPlace(
-          personId: personId,
+          personId: person.id,
           personName: person.displayName,
           placeId: placeId,
           label: label,
@@ -437,50 +509,28 @@ class LocalFirstPeopleRepository implements PeopleRepository {
       },
       (person) {
         final primary = isPrimary || person.places.isEmpty;
-        return _withPlace(
-          person,
-          PersonPlace(
-            id: placeId,
-            label: label,
-            city: city,
-            country: country,
-            cityId: cityId,
-            // The chosen city's centroid, so a place picked from the list pins
-            // on this device the instant it is added. The server resolves the
-            // same point from `cityId` and its answer replaces this one; nothing
-            // here is ever sent.
-            latitude: latitude,
-            longitude: longitude,
-            isPrimary: primary,
+        return person.copyWith(
+          places: placesWith(
+            person.places,
+            PersonPlace(
+              id: placeId,
+              label: label,
+              city: city,
+              country: country,
+              cityId: cityId,
+              // The chosen city's centroid, so a place picked from the list
+              // pins on this device the instant it is added. The server
+              // resolves the same point from `cityId` and its answer replaces
+              // this one; nothing here is ever sent.
+              latitude: latitude,
+              longitude: longitude,
+              isPrimary: primary,
+            ),
           ),
         );
       },
     );
   }
-
-  Person _withPlace(Person person, PersonPlace added) => person.copyWith(
-    places: [
-      // Exactly one primary: a second one marked primary demotes the first,
-      // rather than leaving the row with two answers.
-      for (final place in person.places)
-        added.isPrimary && place.isPrimary ? _demoted(place) : place,
-      added,
-    ],
-  );
-
-  PersonPlace _demoted(PersonPlace place) => PersonPlace(
-    id: place.id,
-    label: place.label,
-    city: place.city,
-    region: place.region,
-    country: place.country,
-    address: place.address,
-    cityId: place.cityId,
-    timezone: place.timezone,
-    latitude: place.latitude,
-    longitude: place.longitude,
-    source: place.source,
-  );
 
   @override
   Future<bool> geocodePendingPlaces() async {
@@ -498,33 +548,11 @@ class LocalFirstPeopleRepository implements PeopleRepository {
   Future<Person> removePlace(String personId, String placeId) => _edit(
     personId,
     (person) => RemovePersonPlace(
-      personId: personId,
+      personId: person.id,
       personName: person.displayName,
       placeId: placeId,
       queuedAt: _now(),
     ),
-    (person) {
-      final kept = [
-        for (final place in person.places)
-          if (place.id != placeId) place,
-      ];
-      // Removing the primary promotes the next one, so "where are they" does
-      // not go blank while cities are still on file.
-      if (kept.isNotEmpty && !kept.any((place) => place.isPrimary)) {
-        kept[0] = PersonPlace(
-          id: kept[0].id,
-          label: kept[0].label,
-          city: kept[0].city,
-          region: kept[0].region,
-          country: kept[0].country,
-          address: kept[0].address,
-          latitude: kept[0].latitude,
-          longitude: kept[0].longitude,
-          isPrimary: true,
-          source: kept[0].source,
-        );
-      }
-      return person.copyWith(places: kept);
-    },
+    (person) => person.copyWith(places: placesWithout(person.places, placeId)),
   );
 }

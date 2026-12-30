@@ -195,6 +195,33 @@ class HabitsLocalStore {
     );
   }
 
+  /// Drops a habit the server would not create, and what was logged on it.
+  Future<void> forgetHabit(String id) async {
+    final db = await _db;
+    await db.transaction((txn) async {
+      await txn.delete(
+        'habit',
+        where: 'namespace = ? AND id = ?',
+        whereArgs: [namespace, id],
+      );
+      await txn.delete(
+        'habit_log',
+        where: 'namespace = ? AND habit_id = ?',
+        whereArgs: [namespace, id],
+      );
+    });
+  }
+
+  /// Has a collection sync from the beginning again.
+  Future<void> clearCursor(String collection) async {
+    final db = await _db;
+    await db.delete(
+      'sync_cursor',
+      where: 'namespace = ? AND collection = ?',
+      whereArgs: [namespace, collection],
+    );
+  }
+
   /// Repoints everything stored under an id this device invented at the id the
   /// server chose instead.
   Future<void> remapHabit(String from, String to) async {
@@ -222,6 +249,10 @@ class HabitsLocalStore {
       );
     });
   }
+
+  /// What [id] became, or [id] itself when the server kept it.
+  Future<String> resolveId(String id) =>
+      _store.resolveId(namespace: namespace, kind: 'habit', id: id);
 
   Future<String?> cursor(String collection) async {
     final db = await _db;
@@ -317,7 +348,9 @@ class HabitsLocalStore {
   // read any more.
   static List<int> _intList(Object? value) {
     try {
-      return [for (final item in jsonDecode(value! as String) as List) item as int];
+      return [
+        for (final item in jsonDecode(value! as String) as List) item as int,
+      ];
     } on Object {
       return const [];
     }

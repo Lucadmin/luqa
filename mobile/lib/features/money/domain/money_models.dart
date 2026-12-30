@@ -24,6 +24,11 @@ export 'package:luqa/features/people/domain/person.dart'
 /// is written from the user's point of view — positive means this person owes
 /// the user.
 
+/// The most one bill or payback can be. A sanity rail rather than a real limit,
+/// but the server holds to it, so anything above has to be stopped before it is
+/// recorded here and refused there.
+const maxAmountCents = 100000000;
+
 /// How the per-person shares of a bill were arrived at. Stored so reopening a
 /// bill shows the editor state it was saved with.
 enum SplitMode {

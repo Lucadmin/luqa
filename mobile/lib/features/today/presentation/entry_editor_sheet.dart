@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:luqa/design_system/luqa_form_sheet.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/today/application/timeline_controller.dart';
 import 'package:luqa/features/today/presentation/widgets/capture_selections.dart';
@@ -45,22 +47,16 @@ Future<EntryEdit?> showEntryEditorSheet(
   required bool canDelete,
   List<String> personIds = const [],
 }) {
-  return showModalBottomSheet<EntryEdit>(
-    context: context,
-    useRootNavigator: true,
-    useSafeArea: true,
-    isScrollControlled: true,
-    builder: (context) => Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: _EntryEditorSheet(
-        title: title,
-        description: description,
-        categoryId: categoryId,
-        start: start,
-        end: end,
-        canDelete: canDelete,
-        personIds: personIds,
-      ),
+  return showLuqaFormSheet<EntryEdit>(
+    context,
+    builder: (context) => _EntryEditorSheet(
+      title: title,
+      description: description,
+      categoryId: categoryId,
+      start: start,
+      end: end,
+      canDelete: canDelete,
+      personIds: personIds,
     ),
   );
 }
@@ -98,6 +94,15 @@ class _EntryEditorSheetState extends ConsumerState<_EntryEditorSheet> {
   late List<String> _personIds = [...widget.personIds];
 
   @override
+  void initState() {
+    super.initState();
+    // The sheet has to know about typing to ask before discarding it.
+    _description.addListener(_redraw);
+  }
+
+  void _redraw() => setState(() {});
+
+  @override
   void dispose() {
     _description.dispose();
     super.dispose();
@@ -105,7 +110,13 @@ class _EntryEditorSheetState extends ConsumerState<_EntryEditorSheet> {
 
   Duration get _duration => _end.difference(_start);
 
-  bool get _crossesMidnight => _end.day != _start.day;
+  /// Whether closing now would lose something.
+  bool get _isDirty =>
+      _description.text != widget.description ||
+      _categoryId != widget.categoryId ||
+      !setEquals(_personIds.toSet(), widget.personIds.toSet()) ||
+      _start != widget.start ||
+      _end != widget.end;
 
   Future<void> _pickTime({required bool isStart}) async {
     final current = isStart ? _start : _end;
@@ -139,7 +150,17 @@ class _EntryEditorSheetState extends ConsumerState<_EntryEditorSheet> {
         );
         // An end at or before the start reads as the small hours of the
         // following day, the way a late session actually runs.
-        if (!next.isAfter(_start)) next = next.add(const Duration(days: 1));
+        // By the calendar: 24 hours on from 08:00 is 09:00 the night the
+        // clocks go forward.
+        if (!next.isAfter(_start)) {
+          next = DateTime(
+            _start.year,
+            _start.month,
+            _start.day + 1,
+            picked.hour,
+            picked.minute,
+          );
+        }
         _end = next;
       }
     });
@@ -161,96 +182,79 @@ class _EntryEditorSheetState extends ConsumerState<_EntryEditorSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final categories = ref.watch(timelineControllerProvider).categories;
+    final nextDay = nextDays(_start, _end).trim();
 
-    return SafeArea(
-      top: false,
-      child: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return LuqaFormSheet(
+      title: widget.title,
+      actionLabel: widget.canDelete ? 'Save changes' : 'Add entry',
+      onAction: _duration > Duration.zero ? _save : null,
+      isDirty: _isDirty,
+      secondary: widget.canDelete
+          ? IconButton(
+              tooltip: 'Delete entry',
+              onPressed: () =>
+                  Navigator.of(context).pop(const EntryEdit.deleted()),
+              icon: const Icon(Icons.delete_outline_rounded),
+            )
+          : null,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            key: const ValueKey('editor-description'),
+            controller: _description,
+            autofocus: widget.description.isEmpty,
+            maxLength: 500,
+            textCapitalization: TextCapitalization.sentences,
+            textInputAction: TextInputAction.done,
+            decoration: const InputDecoration(
+              labelText: 'What did you do?',
+              counterText: '',
+            ),
+            onSubmitted: (_) => _save(),
+          ),
+          const SizedBox(height: LuqaSpacing.md),
+          CaptureSelections(
+            keyPrefix: 'editor',
+            categories: categories,
+            categoryId: _categoryId,
+            personIds: _personIds,
+            onCategoryChanged: (id) => setState(() => _categoryId = id),
+            onPeopleChanged: (ids) => setState(() => _personIds = ids),
+          ),
+          const SizedBox(height: LuqaSpacing.md),
+          Row(
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      widget.title,
-                      style: theme.textTheme.titleLarge,
-                    ),
-                  ),
-                  if (widget.canDelete)
-                    IconButton(
-                      tooltip: 'Delete entry',
-                      onPressed: () =>
-                          Navigator.of(context).pop(const EntryEdit.deleted()),
-                      icon: const Icon(Icons.delete_outline_rounded),
-                    ),
-                ],
-              ),
-              const SizedBox(height: LuqaSpacing.lg),
-              TextField(
-                key: const ValueKey('editor-description'),
-                controller: _description,
-                autofocus: widget.description.isEmpty,
-                maxLength: 500,
-                textCapitalization: TextCapitalization.sentences,
-                textInputAction: TextInputAction.done,
-                decoration: const InputDecoration(
-                  labelText: 'What did you do?',
-                  counterText: '',
-                ),
-                onSubmitted: (_) => _save(),
-              ),
-              const SizedBox(height: LuqaSpacing.md),
-              CaptureSelections(
-                keyPrefix: 'editor',
-                categories: categories,
-                categoryId: _categoryId,
-                personIds: _personIds,
-                onCategoryChanged: (id) => setState(() => _categoryId = id),
-                onPeopleChanged: (ids) => setState(() => _personIds = ids),
-              ),
-              const SizedBox(height: LuqaSpacing.md),
-              Row(
-                children: [
-                  Expanded(
-                    child: _FieldRow(
-                      label: 'Start',
-                      value: clock(_start),
-                      onTap: () => _pickTime(isStart: true),
-                    ),
-                  ),
-                  const SizedBox(width: LuqaSpacing.md),
-                  Expanded(
-                    child: _FieldRow(
-                      label: 'End',
-                      value: clock(_end),
-                      hint: _crossesMidnight ? 'next day' : null,
-                      onTap: () => _pickTime(isStart: false),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: LuqaSpacing.md),
-              Center(
-                child: Text(
-                  compactDuration(_duration),
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
+              Expanded(
+                child: _FieldRow(
+                  label: 'Start',
+                  value: clock(_start),
+                  onTap: () => _pickTime(isStart: true),
                 ),
               ),
-              const SizedBox(height: LuqaSpacing.xl),
-              FilledButton(
-                key: const ValueKey('editor-save-button'),
-                onPressed: _duration > Duration.zero ? _save : null,
-                child: const Text('Save'),
+              const SizedBox(width: LuqaSpacing.md),
+              Expanded(
+                child: _FieldRow(
+                  label: 'End',
+                  value: clock(_end),
+                  hint: nextDay.isEmpty ? null : nextDay,
+                  onTap: () => _pickTime(isStart: false),
+                ),
               ),
             ],
           ),
-        ),
+          const SizedBox(height: LuqaSpacing.sm),
+          Center(
+            child: Text(
+              compactDuration(_duration),
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -275,33 +279,25 @@ class _FieldRow extends StatelessWidget {
     final theme = Theme.of(context);
     return Semantics(
       button: true,
-      label: '$label $value',
+      label: '$label $value${hint == null ? '' : ' $hint'}',
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(LuqaRadii.compact),
         child: InputDecorator(
           decoration: InputDecoration(labelText: label),
-          child: Row(
+          // Right beside the time it qualifies, and under it at large text.
+          child: Wrap(
+            spacing: LuqaSpacing.sm,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
-                child: Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
+              Text(
+                value,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
-              if (hint != null)
-                Text(
-                  hint!,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
+              if (hint != null) Text(hint!, style: theme.textTheme.labelLarge),
             ],
           ),
         ),

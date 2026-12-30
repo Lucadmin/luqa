@@ -42,7 +42,7 @@ void main() {
     for (final target in [
       find.byTooltip('Discard'),
       find.byKey(const ValueKey('save-draft-button')),
-      find.byKey(const ValueKey('draft-all-categories')),
+      find.byKey(const ValueKey('draft-category')),
       find.byKey(const ValueKey('draft-people')),
     ]) {
       expect(tester.getSize(target).height, greaterThanOrEqualTo(48));
@@ -122,10 +122,8 @@ void main() {
       addTearDown(tester.view.resetViewInsets);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('draft-all-categories')),
-      );
-      await tester.tap(find.byKey(const ValueKey('draft-all-categories')));
+      await tester.ensureVisible(find.byKey(const ValueKey('draft-category')));
+      await tester.tap(find.byKey(const ValueKey('draft-category')));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       final categorySearch = find.widgetWithText(TextField, 'Search or create');
@@ -159,15 +157,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('editor-save-button')),
-      );
-      expect(
-        tester
-            .getBottomRight(find.byKey(const ValueKey('editor-save-button')))
-            .dy,
-        lessThanOrEqualTo(520),
-      );
+      final save = find.widgetWithText(FilledButton, 'Save changes');
+      await tester.ensureVisible(save);
+      expect(tester.getBottomRight(save).dy, lessThanOrEqualTo(520));
     },
   );
 
@@ -265,13 +257,13 @@ void main() {
       expect(find.byTooltip('Remove Mira Hensel'), findsOneWidget);
       await tester.tap(find.byTooltip('Remove Mira Hensel'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('editor-all-categories')));
+      await tester.tap(find.byKey(const ValueKey('editor-category')));
       await tester.pumpAndSettle();
       expect(find.text('Legacy'), findsWidgets);
       expect(find.text('Other legacy'), findsNothing);
       await tester.tap(find.text('Legacy').last);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('editor-save-button')));
+      await tester.tap(find.widgetWithText(FilledButton, 'Save changes'));
       await tester.pumpAndSettle();
       final saved = repository.entries.firstWhere((entry) => entry.id == 'gym');
       expect(saved.categoryId, 'old');
@@ -355,7 +347,7 @@ void main() {
               .dx,
         ),
       );
-      await tester.tap(find.byKey(const ValueKey('draft-all-categories')));
+      await tester.tap(find.byKey(const ValueKey('draft-category')));
       await tester.pumpAndSettle();
       expect(find.text('Legacy'), findsNothing);
       expect(find.text('Personal'), findsOneWidget);
@@ -374,7 +366,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Category'), findsOneWidget);
       expect(find.text('With'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('draft-all-categories')));
+      await tester.tap(find.byKey(const ValueKey('draft-category')));
       await tester.pumpAndSettle();
       final search = find.widgetWithText(TextField, 'Search or create');
       expect(tester.widget<TextField>(search).autofocus, isFalse);
@@ -382,7 +374,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Personal').last);
       await tester.pumpAndSettle();
-      expect(find.text('All categories'), findsOneWidget);
+      expect(find.text('Personal'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('draft-people')));
       await tester.pumpAndSettle();
       await tester.enterText(

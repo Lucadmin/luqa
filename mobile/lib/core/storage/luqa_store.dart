@@ -33,7 +33,7 @@ class LuqaStore {
   /// providers build them eagerly and signed-out ones never read anything.
   static final LuqaStore shared = LuqaStore();
 
-  static const _version = 11;
+  static const _version = 12;
 
   final DatabaseFactory? _injectedFactory;
   final String? _path;
@@ -45,7 +45,19 @@ class LuqaStore {
   // user builds one it will never read from.
   DatabaseFactory get _factory => _injectedFactory ?? databaseFactory;
 
-  Future<Database> get _db => _database ??= _open();
+  Future<Database> get _db => _database ??= _openOrForget();
+
+  /// A failure is handed to whoever asked, but not kept: remembering it would
+  /// turn one bad moment into an app that cannot read anything until it is
+  /// restarted.
+  Future<Database> _openOrForget() async {
+    try {
+      return await _open();
+    } on Object {
+      _database = null;
+      rethrow;
+    }
+  }
 
   Future<Database> _open() async {
     final factory = _factory;
@@ -53,12 +65,50 @@ class LuqaStore {
     try {
       return await _openAt(path);
     } on Object {
+      // Once more before anything is thrown away: a file that was merely busy
+      // opens the second time.
+    }
+    try {
+      return await _openAt(path);
+    } on Object {
       // A database that will not open is not something the user can act on,
       // and refusing to start would be worse than starting empty: the app
-      // still works against the network, it just has nothing older to show.
-      // The same trade the JSON stores made when a blob would not parse.
+      // still works against the network, and the caches refill themselves.
+      //
+      // The records are the exception. They are writes the server has never
+      // seen, so nothing can refill those, and they are carried across.
+      final unsent = await _salvageRecords(path);
       await factory.deleteDatabase(path);
-      return _openAt(path);
+      final db = await _openAt(path);
+      final batch = db.batch();
+      for (final row in unsent) {
+        batch.insert('records', row);
+      }
+      await batch.commit(noResult: true);
+      return db;
+    }
+  }
+
+  /// Whatever can still be read of the queues in a database that will not
+  /// open. Read without a version, so that no migration runs: a migration
+  /// failing is the likeliest reason to be here at all.
+  Future<List<Map<String, Object?>>> _salvageRecords(String path) async {
+    try {
+      final db = await _factory.openDatabase(
+        path,
+        options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+      );
+      try {
+        return await db.query(
+          'records',
+          columns: ['namespace', 'collection', 'value'],
+          orderBy: 'seq ASC',
+        );
+      } finally {
+        await db.close();
+      }
+    } on Object {
+      return const [];
     }
   }
 
@@ -68,16 +118,6 @@ class LuqaStore {
       version: _version,
       onCreate: (db, version) async {
         final batch = db.batch();
-        batch.execute('''
-          CREATE TABLE documents (
-            namespace TEXT NOT NULL,
-            collection TEXT NOT NULL,
-            key TEXT NOT NULL,
-            value TEXT NOT NULL,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (namespace, collection, key)
-          )
-        ''');
         batch.execute('''
           CREATE TABLE records (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -91,12 +131,7 @@ class LuqaStore {
           CREATE INDEX records_by_queue
             ON records (namespace, collection, seq)
         ''');
-        _createPeopleTables(batch);
-        _createMoneyTables(batch);
-        _createGymTables(batch);
-        _createTimelineTables(batch);
-        _createHabitTables(batch);
-        _createRemapTable(batch);
+        _createCaches(batch);
         await batch.commit();
       },
       onUpgrade: (db, oldVersion, newVersion) async {
@@ -115,13 +150,48 @@ class LuqaStore {
         if (oldVersion < 9) _addSessionEnd(batch, oldVersion);
         if (oldVersion < 10) _addPlaceCity(batch, oldVersion);
         if (oldVersion < 11) _addPeopleConnections(batch, oldVersion);
+        if (oldVersion < 12) _refetchWidenedRows(batch);
         await batch.commit();
       },
-      // Going backwards means an older build opened a newer file. There is
-      // nothing to salvage and the caches refill themselves.
-      onDowngrade: onDatabaseDowngradeDelete,
+      // Going backwards means an older build opened a newer file. The caches
+      // are dropped and refill themselves; the records stay, because a write
+      // still waiting to be sent exists nowhere else.
+      onDowngrade: (db, oldVersion, newVersion) async {
+        final tables = await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type = 'table' "
+          "AND name NOT LIKE 'sqlite_%' "
+          "AND name NOT IN ('records', 'android_metadata')",
+        );
+        final batch = db.batch();
+        for (final table in tables) {
+          batch.execute('DROP TABLE "${table['name']}"');
+        }
+        _createCaches(batch);
+        await batch.commit();
+      },
     ),
   );
+
+  /// Everything the server could send again, which is every table but
+  /// `records`.
+  static void _createCaches(Batch batch) {
+    batch.execute('''
+      CREATE TABLE documents (
+        namespace TEXT NOT NULL,
+        collection TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (namespace, collection, key)
+      )
+    ''');
+    _createPeopleTables(batch);
+    _createMoneyTables(batch);
+    _createGymTables(batch);
+    _createTimelineTables(batch);
+    _createHabitTables(batch);
+    _createRemapTable(batch);
+  }
 
   /// The money feature's own rows, rather than a cached copy of the server's
   /// answers about them.
@@ -649,6 +719,32 @@ class LuqaStore {
     if (oldVersion < 5) return;
     batch.execute('ALTER TABLE person_place ADD COLUMN city_id INTEGER');
     batch.execute('ALTER TABLE person_place ADD COLUMN timezone TEXT');
+  }
+
+  /// Asks again for every row that has gained a column since it was fetched.
+  ///
+  /// The delta feed only sends what changed after the cursor, and a row does
+  /// not change because this app learned to read more of it. An older build
+  /// that was sent a workout's end, or who was at a dinner, dropped the part it
+  /// had no column for and moved its cursor past the row — so without this the
+  /// new columns keep their defaults for good.
+  ///
+  /// Any later migration that adds a column the server already sends has to
+  /// forget that collection's cursor too. Rows with an unsent change are safe:
+  /// a delta never overwrites those.
+  static void _refetchWidenedRows(Batch batch) {
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS sync_cursor (
+        namespace TEXT NOT NULL,
+        collection TEXT NOT NULL,
+        cursor TEXT NOT NULL,
+        PRIMARY KEY (namespace, collection)
+      )
+    ''');
+    batch.execute(
+      'DELETE FROM sync_cursor WHERE collection IN '
+      "('people', 'timeEntries', 'gymSessions', 'habits')",
+    );
   }
 
   /// Ids this device invented that the server replaced with its own.

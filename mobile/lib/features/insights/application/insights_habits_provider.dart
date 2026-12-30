@@ -1,6 +1,6 @@
-import 'dart:math' as math;
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:luqa/features/habits/application/habits_controller.dart'
+    show habitsClockProvider;
 import 'package:luqa/features/habits/data/habits_providers.dart';
 import 'package:luqa/features/habits/data/tracked_time.dart';
 import 'package:luqa/features/habits/domain/habit.dart';
@@ -31,29 +31,29 @@ final insightsHabitsProvider = FutureProvider.autoDispose
       final habits = ref.watch(habitsRepositoryProvider);
       final timeline = ref.watch(todayRepositoryProvider);
       final settings = ref.watch(localFirstHabitsRepositoryProvider);
-      final startHour = settings?.dayStartHour ?? dayStartHour;
-      final weekStartsOn = settings?.weekStartsOn ?? 1;
+      final now = ref.watch(habitsClockProvider);
 
       final live = [
         for (final habit in await habits.loadHabits())
           if (!habit.archived) habit,
       ];
       if (live.isEmpty) return const [];
+      // Known only once the habits have been read.
+      final startHour = settings?.dayStartHour ?? dayStartHour;
+      final weekStartsOn = settings?.weekStartsOn ?? 1;
 
       final from = dateKeyOf(range.from);
       final to = dateKeyOf(addDays(range.to, -1));
 
       // A habit due "every third day unless it was done" decides each day from
-      // the days before it, so the read has to start before the span does or
-      // its first days would be resolved against nothing.
-      final lookback = live
-          .map((habit) => habit.rollingLookbackDays)
-          .fold(0, math.max);
-      final readFrom = addDaysToKey(from, -lookback);
+      // the days before it, and a month already under way is judged by all of
+      // it, so the read has to start before the span does.
+      final readFrom = habitHistoryFrom(live, from, weekStartsOn: weekStartsOn);
+      final readStart = parseDateKey(readFrom);
 
       final logs = await habits.loadLogs(from: readFrom, to: to);
       final window = await timeline.loadWindow(
-        DateTime(range.from.year, range.from.month, range.from.day - lookback),
+        DateTime(readStart.year, readStart.month, readStart.day),
         // Exclusive, and a day past the end so a block begun late on the last
         // day is still inside it.
         DateTime(range.to.year, range.to.month, range.to.day + 1),
@@ -69,6 +69,9 @@ final insightsHabitsProvider = FutureProvider.autoDispose
           dayStartHour: startHour,
         ),
         weekStartsOn: weekStartsOn,
+        // The span runs to the end of the week; what has not happened yet has
+        // not been missed.
+        today: logicalDateKey(now(), startHour),
       );
       final byHabit = {for (final stat in stats) stat.habitId: stat};
 

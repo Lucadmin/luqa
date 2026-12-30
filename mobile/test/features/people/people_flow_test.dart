@@ -8,6 +8,7 @@ import 'package:luqa/features/today/presentation/widgets/timeline_view.dart';
 import '../../helpers/fake_people_repository.dart';
 import '../../helpers/in_memory_people_repository.dart';
 import '../../helpers/pump_luqa.dart';
+import 'lens_finder.dart';
 
 Future<void> openPeople(WidgetTester tester) async {
   await tester.tap(find.byIcon(Icons.group_outlined));
@@ -17,8 +18,8 @@ Future<void> openPeople(WidgetTester tester) async {
 /// Switches the roster's lens. Birthdays, cities and the graph are views of
 /// one tab rather than three pushed screens, so this is how a test reaches
 /// them — the same tap a thumb makes.
-Future<void> openLens(WidgetTester tester, String lens) async {
-  await tester.tap(find.byKey(ValueKey('people-lens-$lens')));
+Future<void> openLens(WidgetTester tester, String name) async {
+  await tester.tap(lens(name));
   await tester.pumpAndSettle();
 }
 
@@ -55,19 +56,9 @@ Future<void> openPerson(WidgetTester tester, String id) async {
   await tester.pumpAndSettle();
 }
 
-/// Brings a control inside an open sheet into reach.
-Future<void> scrollSheetTo(WidgetTester tester, Finder target) async {
-  await tester.scrollUntilVisible(
-    target,
-    120,
-    scrollable: find.byType(Scrollable).last,
-  );
-  await tester.pumpAndSettle();
-}
-
 /// Brings a control further down a person's page into reach. Named explicitly
-/// for the same reason as [openPerson]: the note and gift fields on that page
-/// are scrollables of their own.
+/// for the same reason as [openPerson]: the gift field on that page is a
+/// scrollable of its own.
 Future<void> scrollPersonTo(WidgetTester tester, Finder target) async {
   await tester.scrollUntilVisible(
     target,
@@ -82,6 +73,15 @@ Future<void> scrollPersonTo(WidgetTester tester, Finder target) async {
   await tester.pumpAndSettle();
 }
 
+/// The facts sit under what is read more often, so reaching one means
+/// scrolling to it first.
+Future<void> tapFact(WidgetTester tester, String key) async {
+  final row = find.byKey(ValueKey(key));
+  await scrollPersonTo(tester, row);
+  await tester.tap(row);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('opens the manually curated relationship map', (tester) async {
     await pumpLuqa(tester);
@@ -89,12 +89,8 @@ void main() {
     await openLens(tester, 'circle');
 
     expect(find.byKey(const ValueKey('connections-graph')), findsOneWidget);
-    expect(
-      find.text(
-        'Every line is one of your choices. Luqa never infers a relationship.',
-      ),
-      findsOneWidget,
-    );
+    // The graph has the lens to itself; what it means is said while empty.
+    expect(find.textContaining('Luqa never infers'), findsNothing);
     expect(find.byKey(const ValueKey('connection-node-mira')), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('connection-node-mira')));
@@ -176,6 +172,12 @@ void main() {
     );
 
     expect(find.byKey(const ValueKey('connections-empty')), findsOneWidget);
+    expect(
+      find.text(
+        'Every line is one of your choices. Luqa never infers a relationship.',
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const ValueKey('connections-start')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('connections-place-ada')));
@@ -223,7 +225,7 @@ void main() {
     await pumpLuqa(tester);
     await openPeople(tester);
 
-    final focus = find.byKey(const ValueKey('people-focus-birthday'));
+    final focus = find.byKey(const ValueKey('coming-birthday-mira'));
     expect(focus, findsOneWidget);
     expect(
       find.descendant(of: focus, matching: find.text('Mira Hensel')),
@@ -231,8 +233,18 @@ void main() {
     );
     // Eight days out from the pinned 27 August, turning 29.
     expect(
-      find.descendant(of: focus, matching: find.text('in 8 days · turns 29')),
+      find.descendant(
+        of: focus,
+        matching: find.text('birthday in 8 days · turns 29'),
+      ),
       findsOneWidget,
+    );
+    // Above the person left too long: a birthday expires.
+    expect(
+      tester.getTopLeft(focus).dy,
+      lessThan(
+        tester.getTopLeft(find.byKey(const ValueKey('overdue-tessa'))).dy,
+      ),
     );
   });
 
@@ -290,7 +302,7 @@ void main() {
 
     // The editor names her rather than counting her.
     expect(find.text('Tessa Lund'), findsWidgets);
-    await tester.tap(find.byKey(const ValueKey('editor-save-button')));
+    await tester.tap(find.widgetWithText(FilledButton, 'Save changes'));
     await tester.pumpAndSettle();
 
     await tester.tap(find.byIcon(Icons.group_outlined));
@@ -387,7 +399,7 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('city-candidate-4931972')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('place-add')));
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
     await tester.pumpAndSettle();
 
     final place = (await repository.loadPerson('alina')).places.single;
@@ -415,7 +427,7 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('place-as-typed')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('place-add')));
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
     await tester.pumpAndSettle();
 
     final place = (await repository.loadPerson('alina')).places.single;
@@ -468,11 +480,14 @@ void main() {
     await openPeople(tester);
     await openPerson(tester, 'alina');
 
+    await tester.tap(find.text('Add note'));
+    await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const ValueKey('person-note-field')),
       'Moving to Lisbon in spring.',
     );
-    await tester.tap(find.byKey(const ValueKey('person-note-add')));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Save note'));
     await tester.pumpAndSettle();
 
     expect(find.text('Moving to Lisbon in spring.'), findsOneWidget);
@@ -503,8 +518,7 @@ void main() {
     expect(find.byKey(const ValueKey('overdue-tessa')), findsOneWidget);
 
     await openPerson(tester, 'tessa');
-    await tester.tap(find.byKey(const ValueKey('person-last-seen')));
-    await tester.pumpAndSettle();
+    await tapFact(tester, 'person-last-seen');
     await tester.tap(find.byKey(const ValueKey('last-seen-today')));
     await tester.pumpAndSettle();
 
@@ -525,8 +539,7 @@ void main() {
     await openPeople(tester);
     await openPerson(tester, 'tessa');
 
-    await tester.tap(find.byKey(const ValueKey('person-last-seen')));
-    await tester.pumpAndSettle();
+    await tapFact(tester, 'person-last-seen');
     await tester.tap(find.byKey(const ValueKey('last-seen-a week ago')));
     await tester.pumpAndSettle();
 
@@ -554,8 +567,7 @@ void main() {
     await openPerson(tester, 'mira');
 
     // Mira was seen six days ago in the fixture; put it back a month.
-    await tester.tap(find.byKey(const ValueKey('person-last-seen')));
-    await tester.pumpAndSettle();
+    await tapFact(tester, 'person-last-seen');
     await tester.tap(find.byKey(const ValueKey('last-seen-a month ago')));
     await tester.pumpAndSettle();
 
@@ -571,6 +583,10 @@ void main() {
     await openPeople(tester);
     await openPerson(tester, 'alina');
 
+    await scrollPersonTo(
+      tester,
+      find.byKey(const ValueKey('person-cadence-row')),
+    );
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('person-cadence-row')),
@@ -579,8 +595,7 @@ void main() {
       findsOneWidget,
     );
 
-    await tester.tap(find.byKey(const ValueKey('person-cadence-row')));
-    await tester.pumpAndSettle();
+    await tapFact(tester, 'person-cadence-row');
     await tester.tap(find.byKey(const ValueKey('cadence-91')));
     await tester.pumpAndSettle();
 
@@ -629,8 +644,9 @@ void main() {
     await openPeople(tester);
     await openLens(tester, 'places');
 
-    expect(find.text('Hamburg, DE'), findsOneWidget);
-    expect(find.text('Munich, DE'), findsOneWidget);
+    // The heading carries the count beside the name.
+    expect(find.textContaining('Hamburg, DE'), findsOneWidget);
+    expect(find.textContaining('Munich, DE'), findsOneWidget);
     // Jonas's parents put him in Hamburg as well as Berlin: being findable in
     // a city you sometimes are in is the whole point of the screen.
     expect(
@@ -666,7 +682,7 @@ void main() {
   ) async {
     await pumpLuqa(tester);
     await openPeople(tester);
-    // At the top of the roster, not under thirty-eight people.
+    // In the header, not under thirty-eight people.
     await tester.tap(find.byKey(const ValueKey('people-add')));
     await tester.pumpAndSettle();
 
@@ -675,8 +691,7 @@ void main() {
       'Ida Weber',
     );
     await tester.pumpAndSettle();
-    await scrollSheetTo(tester, find.byKey(const ValueKey('person-save')));
-    await tester.tap(find.byKey(const ValueKey('person-save')));
+    await tester.tap(find.widgetWithText(FilledButton, 'Add person'));
     await tester.pumpAndSettle();
 
     expect(find.text('Ida Weber'), findsWidgets);
@@ -696,7 +711,7 @@ void main() {
     expect(find.text('Nobody by that name.'), findsNothing);
     expect(find.text('Add “Ida Weber”'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('people-add')));
+    await tester.tap(find.byKey(const ValueKey('people-add-typed')));
     await tester.pumpAndSettle();
 
     // Straight onto their page, with the search left clean behind it.
@@ -779,7 +794,7 @@ void main() {
     await openPeople(tester);
     await openLens(tester, 'places');
 
-    expect(find.text('Hamburg, DE'), findsOneWidget);
+    expect(find.textContaining('Hamburg, DE'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('city-name:hamburg-tessa')),
       findsOneWidget,

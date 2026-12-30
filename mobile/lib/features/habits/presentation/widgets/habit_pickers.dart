@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/habits/presentation/habit_icons.dart';
@@ -12,90 +14,9 @@ class FieldLabel extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Text(
-      text.toUpperCase(),
+      text,
       style: theme.textTheme.labelMedium?.copyWith(
         color: theme.colorScheme.onSurfaceVariant,
-        fontSize: 11,
-        letterSpacing: 0.6,
-      ),
-    );
-  }
-}
-
-/// A row of mutually exclusive options.
-///
-/// A segmented control rather than a dropdown: there are never more than three
-/// of these, and seeing the alternatives is most of what makes a goal type or
-/// a period comprehensible in the first place.
-class HabitSegmented<T> extends StatelessWidget {
-  const HabitSegmented({
-    required this.values,
-    required this.selected,
-    required this.labelOf,
-    required this.onChanged,
-    super.key,
-  });
-
-  final List<T> values;
-  final T selected;
-  final String Function(T value) labelOf;
-  final ValueChanged<T> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final palette = LuqaPalette.of(context);
-
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: palette.raised,
-        borderRadius: BorderRadius.circular(LuqaRadii.control),
-      ),
-      child: Row(
-        children: [
-          for (final value in values)
-            Expanded(
-              child: Semantics(
-                button: true,
-                selected: value == selected,
-                label: labelOf(value),
-                child: InkWell(
-                  onTap: () => onChanged(value),
-                  borderRadius: BorderRadius.circular(LuqaRadii.compact),
-                  child: AnimatedContainer(
-                    duration: LuqaMotion.press,
-                    curve: LuqaMotion.curve,
-                    height: 40,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: value == selected
-                          ? palette.workingSurface
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(LuqaRadii.compact),
-                      border: Border.all(
-                        color: value == selected
-                            ? palette.border
-                            : Colors.transparent,
-                      ),
-                    ),
-                    child: ExcludeSemantics(
-                      child: Text(
-                        labelOf(value),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: value == selected
-                              ? theme.colorScheme.onSurface
-                              : theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }
@@ -130,7 +51,7 @@ class HabitStepper extends StatelessWidget {
     final palette = LuqaPalette.of(context);
 
     return Container(
-      height: 48,
+      constraints: const BoxConstraints(minHeight: 48),
       decoration: BoxDecoration(
         color: palette.raised,
         borderRadius: BorderRadius.circular(LuqaRadii.compact),
@@ -149,9 +70,8 @@ class HabitStepper extends StatelessWidget {
                 child: Center(
                   child: Text(
                     label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium?.copyWith(
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.labelLarge?.copyWith(
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
@@ -228,7 +148,9 @@ class WeekdayPicker extends StatelessWidget {
               final isOn = selected.contains(day);
               return Expanded(
                 child: Padding(
-                  padding: EdgeInsets.only(right: offset == 6 ? 0 : 6),
+                  padding: EdgeInsets.only(
+                    right: offset == 6 ? 0 : LuqaSpacing.xs,
+                  ),
                   child: Semantics(
                     button: true,
                     selected: isOn,
@@ -236,16 +158,17 @@ class WeekdayPicker extends StatelessWidget {
                     child: InkWell(
                       onTap: () => onChanged(
                         isOn
-                            ? [
-                                for (final value in selected)
-                                  if (value != day) value,
-                              ]
-                            : [...selected, day]..sort(),
+                              ? [
+                                  for (final value in selected)
+                                    if (value != day) value,
+                                ]
+                              : [...selected, day]
+                          ..sort(),
                       ),
                       borderRadius: BorderRadius.circular(LuqaRadii.compact),
                       child: AnimatedContainer(
                         duration: LuqaMotion.press,
-                        height: 44,
+                        constraints: const BoxConstraints(minHeight: 48),
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
                           color: isOn
@@ -258,7 +181,7 @@ class WeekdayPicker extends StatelessWidget {
                         child: ExcludeSemantics(
                           child: Text(
                             _letters[day],
-                            style: theme.textTheme.labelMedium?.copyWith(
+                            style: theme.textTheme.labelLarge?.copyWith(
                               color: isOn
                                   ? theme.colorScheme.onPrimary
                                   : theme.colorScheme.onSurfaceVariant,
@@ -277,12 +200,11 @@ class WeekdayPicker extends StatelessWidget {
   }
 }
 
-/// The icon and colour a habit is recognised by.
+/// The colour and icon a habit is recognised by.
 ///
-/// Both in one horizontal band: they are the same decision — what this looks
-/// like at a glance in a strip — and separating them into two scrolling rows
-/// would make the sheet longer without making the choice clearer.
-class HabitAppearancePicker extends StatelessWidget {
+/// The chosen one carries a tick or a heavy edge as well as its colour, so
+/// which it is does not depend on telling colours apart.
+class HabitAppearancePicker extends StatefulWidget {
   const HabitAppearancePicker({
     required this.icon,
     required this.colorValue,
@@ -297,76 +219,109 @@ class HabitAppearancePicker extends StatelessWidget {
   final ValueChanged<int> onColorChanged;
 
   @override
+  State<HabitAppearancePicker> createState() => _HabitAppearancePickerState();
+}
+
+class _HabitAppearancePickerState extends State<HabitAppearancePicker> {
+  /// Opens with the habit's own icon in view rather than somewhere off the end.
+  late final ScrollController _icons = ScrollController(
+    initialScrollOffset: math.max(
+      0,
+      (habitIconNames.indexOf(widget.icon ?? defaultHabitIcon) - 2) *
+          (48 + LuqaSpacing.sm),
+    ),
+  );
+
+  @override
+  void dispose() {
+    _icons.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final palette = LuqaPalette.of(context);
-    final selected = Color(colorValue);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final ink = theme.colorScheme.onSurface;
+    final selected = Color(widget.colorValue);
+    final isDark = theme.brightness == Brightness.dark;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(
-          height: 44,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: habitColorValues.length,
-            separatorBuilder: (_, _) => const SizedBox(width: LuqaSpacing.sm),
-            itemBuilder: (context, index) {
-              final value = habitColorValues[index];
-              final isOn = value == colorValue;
-              return Semantics(
+        const FieldLabel('Colour'),
+        const SizedBox(height: LuqaSpacing.xs),
+        Wrap(
+          children: [
+            for (final (index, value) in habitColorValues.indexed)
+              Semantics(
                 button: true,
-                selected: isOn,
+                selected: value == widget.colorValue,
                 label: 'Colour ${index + 1}',
                 child: InkResponse(
-                  onTap: () => onColorChanged(value),
+                  onTap: () => widget.onColorChanged(value),
                   radius: 24,
-                  child: Container(
-                    width: 36,
-                    height: 44,
-                    alignment: Alignment.center,
-                    child: Container(
-                      width: isOn ? 30 : 26,
-                      height: isOn ? 30 : 26,
-                      decoration: BoxDecoration(
-                        color: Color(value),
-                        shape: BoxShape.circle,
-                        border: isOn
-                            ? Border.all(color: palette.canvas, width: 3)
-                            : null,
-                        boxShadow: isOn
-                            ? [
-                                BoxShadow(
-                                  color: Color(value).withValues(alpha: 0.5),
-                                  blurRadius: 0,
-                                  spreadRadius: 2,
-                                ),
-                              ]
-                            : null,
+                  child: SizedBox.square(
+                    dimension: 48,
+                    child: Center(
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: value == widget.colorValue
+                                ? ink
+                                : Colors.transparent,
+                            width: 2,
+                          ),
+                        ),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Color(value),
+                            shape: BoxShape.circle,
+                          ),
+                          child: value == widget.colorValue
+                              ? Icon(
+                                  Icons.check_rounded,
+                                  size: 18,
+                                  color:
+                                      ThemeData.estimateBrightnessForColor(
+                                            Color(value),
+                                          ) ==
+                                          Brightness.dark
+                                      ? Colors.white
+                                      : LuqaColors.lightInk,
+                                )
+                              : null,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              );
-            },
-          ),
+              ),
+          ],
         ),
         const SizedBox(height: LuqaSpacing.md),
+        const FieldLabel('Icon'),
+        const SizedBox(height: LuqaSpacing.sm),
         SizedBox(
           height: 48,
           child: ListView.separated(
+            controller: _icons,
             scrollDirection: Axis.horizontal,
             itemCount: habitIconNames.length,
             separatorBuilder: (_, _) => const SizedBox(width: LuqaSpacing.sm),
             itemBuilder: (context, index) {
               final name = habitIconNames[index];
-              final isOn = name == (icon ?? defaultHabitIcon);
+              final isOn = name == (widget.icon ?? defaultHabitIcon);
               return Semantics(
                 button: true,
                 selected: isOn,
                 label: 'Icon ${index + 1}',
                 child: InkWell(
-                  onTap: () => onIconChanged(name),
+                  onTap: () => widget.onIconChanged(name),
                   borderRadius: BorderRadius.circular(LuqaRadii.control),
                   child: Container(
                     width: 48,
@@ -376,16 +331,15 @@ class HabitAppearancePicker extends StatelessWidget {
                           : palette.raised,
                       borderRadius: BorderRadius.circular(LuqaRadii.control),
                       border: Border.all(
-                        color: isOn ? selected : Colors.transparent,
+                        color: isOn ? ink : Colors.transparent,
+                        width: 2,
                       ),
                     ),
                     child: ExcludeSemantics(
                       child: Icon(
                         habitIcons[name],
                         size: 20,
-                        color: isOn
-                            ? selected
-                            : Theme.of(context).colorScheme.onSurfaceVariant,
+                        color: isOn ? ink : theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ),

@@ -28,6 +28,18 @@ class HabitsSyncService {
   int? _dayStartHour;
   int? _weekStartsOn;
 
+  /// Reads back what an earlier sync reported, so a start with no signal still
+  /// files a check-in under the account's own day. Kept beside the cursors: it
+  /// is the other thing a sync leaves behind.
+  Future<void> restoreSettings() async {
+    _dayStartHour ??= int.tryParse(
+      await store.cursor('settings.dayStartHour') ?? '',
+    );
+    _weekStartsOn ??= int.tryParse(
+      await store.cursor('settings.weekStartsOn') ?? '',
+    );
+  }
+
   Future<void> pull() async {
     for (var page = 0; page < maxPages; page++) {
       final cursors = <String, String>{};
@@ -42,6 +54,8 @@ class HabitsSyncService {
       );
       _dayStartHour = response.settings.dayStartHour;
       _weekStartsOn = response.settings.weekStartsOn;
+      await store.setCursor('settings.dayStartHour', '$_dayStartHour');
+      await store.setCursor('settings.weekStartsOn', '$_weekStartsOn');
       if (!await _apply(response.collections)) return;
     }
   }

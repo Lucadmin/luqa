@@ -110,6 +110,5 @@ class RemoteHabitsRepository implements HabitsRepository {
   );
 }
 
-api.Optional<String> _optional(String? value) => value == null
-    ? const api.Optional.absent()
-    : api.Optional.present(value);
+api.Optional<String> _optional(String? value) =>
+    value == null ? const api.Optional.absent() : api.Optional.present(value);

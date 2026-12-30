@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:luqa/app/top_level_header.dart';
 import 'package:luqa/design_system/discarded_writes_notice.dart';
+import 'package:luqa/design_system/luqa_form_sheet.dart';
 import 'package:luqa/design_system/luqa_sync_status.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/habits/application/habits_controller.dart';
@@ -19,8 +20,8 @@ import 'package:luqa/features/today/presentation/category_picker_sheet.dart';
 import 'package:luqa/features/today/presentation/entry_editor_sheet.dart';
 import 'package:luqa/features/today/presentation/sleep_detail_sheet.dart';
 import 'package:luqa/features/today/presentation/today_formatters.dart';
+import 'package:luqa/features/today/presentation/widgets/capture_dock.dart';
 import 'package:luqa/features/today/presentation/widgets/draft_composer.dart';
-import 'package:luqa/features/today/presentation/widgets/now_bar.dart';
 import 'package:luqa/features/today/presentation/widgets/timeline_metrics.dart';
 import 'package:luqa/features/today/presentation/widgets/timeline_view.dart';
 
@@ -40,21 +41,20 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
   late final DateTime _openedAt = ref.read(currentTimeProvider);
   late DateTime _now = _openedAt;
   Timer? _clock;
+  late final AppLifecycleListener _lifecycle;
   String? _pendingTimerCategoryId;
+  final TextEditingController _timerText = TextEditingController();
+
+  /// Whatever is docked under the grid, so a snack bar can sit above it.
+  final GlobalKey _dockKey = GlobalKey();
 
   @override
   void initState() {
     super.initState();
-    // One clock for the whole screen, aligned to the next minute so the
-    // now-line moves when the displayed time actually changes.
-    final toNextMinute = Duration(
-      seconds: 60 - _now.second,
-      milliseconds: -_now.millisecond,
-    );
-    _clock = Timer(toNextMinute, () {
-      _tick();
-      _clock = Timer.periodic(const Duration(minutes: 1), (_) => _tick());
-    });
+    _startClock();
+    // Coming back to the app: the clock has stood still, and the timeline may
+    // have been added to elsewhere in the meantime.
+    _lifecycle = AppLifecycleListener(onResume: _resume);
     // The habits controller outlives this screen, so the day the strip was
     // scrolled to last time would otherwise still be showing above a timeline
     // that has gone back to today.
@@ -64,13 +64,35 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
     });
   }
 
+  /// One clock for the whole screen, aligned to the next minute so the
+  /// now-line moves when the displayed time actually changes.
+  void _startClock() {
+    _clock?.cancel();
+    final toNextMinute = Duration(
+      seconds: 60 - _now.second,
+      milliseconds: -_now.millisecond,
+    );
+    _clock = Timer(toNextMinute, () {
+      _tick();
+      _clock = Timer.periodic(const Duration(minutes: 1), (_) => _tick());
+    });
+  }
+
   void _tick() {
     if (mounted) setState(() => _now = DateTime.now());
   }
 
+  void _resume() {
+    _tick();
+    _startClock();
+    unawaited(_controller.catchUp());
+  }
+
   @override
   void dispose() {
+    _lifecycle.dispose();
     _clock?.cancel();
+    _timerText.dispose();
     super.dispose();
   }
 
@@ -85,8 +107,8 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
     final picked = await showDatePicker(
       context: context,
       initialDate: current,
-      firstDate: DateTime(_now.year - 10),
-      lastDate: DateTime(_now.year + 2),
+      firstDate: TimelineView.firstDay(_openedAt),
+      lastDate: TimelineView.lastDay(_openedAt),
       helpText: 'Jump to a day',
     );
     if (picked == null) return;
@@ -97,12 +119,15 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
 
   Future<void> _openEntry(TimeEntry entry) async {
     if (entry.isRunning) {
-      // A running block has no end to edit yet; stopping it is the only
-      // meaningful action, and the timer bar above already offers that.
-      _showMessage('Stop the timer to edit this entry.');
+      // A running block has no end to edit yet. Its start is the one thing
+      // that can be wrong while it runs.
+      await _correctStart();
       return;
     }
-    _controller.cancelDraft();
+    // An untouched draft was a stray tap. One with work in it waits under the
+    // sheet and is still there when the sheet is gone.
+    final draft = ref.read(timelineControllerProvider).draft;
+    if (draft != null && !draft.hasUnsavedWork) _controller.cancelDraft();
     final result = await showEntryEditorSheet(
       context,
       title: 'Edit entry',
@@ -121,12 +146,12 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
     }
     await _controller.editEntry(
       entry.id,
-      EntryPatch(
+      EntryPatch.changing(
+        entry,
         description: result.description,
         categoryId: result.categoryId,
-        clearCategory: result.categoryId == null,
-        start: result.start,
-        end: result.end,
+        start: result.start!,
+        end: result.end!,
         personIds: result.personIds,
       ),
     );
@@ -136,21 +161,26 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
     final removed = await _controller.deleteEntry(id);
     if (removed == null || !mounted) return;
     unawaited(HapticFeedback.mediumImpact());
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: const Text('Entry deleted'),
-          action: SnackBarAction(
-            label: 'Undo',
-            onPressed: () => _controller.restoreEntry(removed),
-          ),
-        ),
-      );
+    // The dock may only just have come back in place of the composer.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    _showSnackBar(
+      'Entry deleted',
+      action: SnackBarAction(
+        label: 'Undo',
+        onPressed: () => _controller.restoreEntry(removed),
+      ),
+    );
   }
 
-  void _reshape(TimeEntry entry) {
+  /// Lifting another block replaces the draft, so one with work in it is asked
+  /// about first.
+  Future<void> _reshape(TimeEntry entry) async {
     unawaited(HapticFeedback.mediumImpact());
+    final draft = ref.read(timelineControllerProvider).draft;
+    if (draft != null && draft.hasUnsavedWork) {
+      if (!await confirmDiscard(context) || !mounted) return;
+    }
     _controller.beginReshaping(entry);
   }
 
@@ -191,34 +221,34 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
       categoryId: _pendingTimerCategoryId,
     );
     if (!started || !mounted) return;
+    _timerText.clear();
     setState(() => _pendingTimerCategoryId = null);
     _timeline.currentState?.goToNow();
+  }
+
+  Future<void> _correctStart() async {
+    final running = ref.read(timelineControllerProvider).runningEntry;
+    if (running == null) return;
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(running.start),
+      helpText: 'Started at',
+    );
+    if (picked == null || !mounted) return;
+    await _controller.correctRunningStart(
+      hour: picked.hour,
+      minute: picked.minute,
+    );
   }
 
   /// Composes a block covering the time since the last thing logged today,
   /// which is what "I forgot to track that" almost always means.
   void _logRecent() {
-    final state = ref.read(timelineControllerProvider);
-    final now = DateTime.now();
-    final end = minutesToDate(now, snap(minutesSinceMidnight(now)));
-
-    DateTime? lastEnd;
-    for (final entry in state.entries) {
-      final entryEnd = entry.end;
-      if (entryEnd == null || !entryEnd.isBefore(end)) continue;
-      if (lastEnd == null || entryEnd.isAfter(lastEnd)) lastEnd = entryEnd;
-    }
-
-    final since = lastEnd == null ? null : end.difference(lastEnd);
-    // A gap of half a day is not something anyone means to log in one block.
-    final plausible =
-        since != null &&
-        since > Duration.zero &&
-        since <= const Duration(hours: 4);
-    _controller.beginDraft(
-      plausible ? lastEnd! : end.subtract(const Duration(minutes: 30)),
-      end,
+    final stretch = unloggedStretch(
+      ref.read(timelineControllerProvider).entries,
+      DateTime.now(),
     );
+    _controller.beginDraft(stretch.start, stretch.end);
     _timeline.currentState?.goToNow();
   }
 
@@ -231,10 +261,26 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
     setState(() => _pendingTimerCategoryId = selection.categoryId);
   }
 
-  void _showMessage(String message) {
+  void _showMessage(String message) => _showSnackBar(message);
+
+  /// Floats above the dock: capture stays reachable while a message is up.
+  void _showSnackBar(String message, {SnackBarAction? action}) {
+    final dock = _dockKey.currentContext?.size?.height ?? 0;
+    final room = MediaQuery.sizeOf(context).height * 0.4;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          action: action,
+          margin: EdgeInsets.fromLTRB(
+            LuqaSpacing.md,
+            0,
+            LuqaSpacing.md,
+            (dock < room ? dock : room) + LuqaSpacing.sm,
+          ),
+        ),
+      );
   }
 
   @override
@@ -294,37 +340,17 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
                 onAcknowledge: _controller.acknowledgeDiscarded,
               ),
             ),
+          // Today's habits, the last line of the header: the check-ins belong
+          // in the flow of logging the day, not on a screen you have to
+          // remember to visit. Hidden while a block is being composed — the
+          // draft owns the screen until it is saved.
           if (draft == null)
             Padding(
-              padding: const EdgeInsets.fromLTRB(
-                LuqaSpacing.lg,
-                LuqaSpacing.xs,
-                LuqaSpacing.lg,
-                LuqaSpacing.md,
-              ),
-              child: NowBar(
-                running: state.runningEntry,
-                runningCategory: state.categoryById(
-                  state.runningEntry?.categoryId,
-                ),
-                pendingCategory: state.categoryById(_pendingTimerCategoryId),
-                onStart: _startTimer,
-                onStop: () => _controller.stopTimer(),
-                onOpenRunning: () => _timeline.currentState?.goToNow(),
-                onPickCategory: _pickTimerCategory,
-                onLogRecent: _logRecent,
-              ),
-            ),
-          // Today's habits, between what is running now and the day itself:
-          // the check-ins belong in the flow of logging the day, not on a
-          // screen you have to remember to visit. Hidden while a block is
-          // being composed, for the same reason the timer bar is — the draft
-          // owns the screen until it is saved.
-          if (draft == null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: LuqaSpacing.md),
+              padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.xs),
               child: HabitsStrip(now: _now),
-            ),
+            )
+          else
+            const SizedBox(height: LuqaSpacing.sm),
           Divider(height: 1, color: LuqaPalette.of(context).border),
           Expanded(
             child: LayoutBuilder(
@@ -363,22 +389,44 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
                             },
                           ),
                   ),
-                  if (draft != null)
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: constraints.maxHeight * 0.7,
-                      ),
-                      child: DraftComposer(
-                        draft: draft,
-                        categories: state.categories,
-                        recents: state.recentActivities,
-                        error: state.error,
-                        onEditTimes: () => _expandDraft(draft),
-                        onDelete: draft.isNew
-                            ? null
-                            : () => _deleteEntry(draft.entryId!),
-                      ),
-                    ),
+                  // Capture sits under the day, at the thumb. A draft's own
+                  // composer takes its place.
+                  KeyedSubtree(
+                    key: _dockKey,
+                    child: draft == null
+                        ? CaptureDock(
+                            description: _timerText,
+                            running: state.runningEntry,
+                            runningCategory: state.categoryById(
+                              state.runningEntry?.categoryId,
+                            ),
+                            pendingCategory: state.categoryById(
+                              _pendingTimerCategoryId,
+                            ),
+                            onStart: _startTimer,
+                            onStop: () => _controller.stopTimer(),
+                            onOpenRunning: () =>
+                                _timeline.currentState?.goToNow(),
+                            onCorrectStart: _correctStart,
+                            onPickCategory: _pickTimerCategory,
+                            onLogRecent: _logRecent,
+                          )
+                        : ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: constraints.maxHeight * 0.7,
+                            ),
+                            child: DraftComposer(
+                              draft: draft,
+                              categories: state.categories,
+                              recents: state.recentActivities,
+                              error: state.error,
+                              onEditTimes: () => _expandDraft(draft),
+                              onDelete: draft.isNew
+                                  ? null
+                                  : () => _deleteEntry(draft.entryId!),
+                            ),
+                          ),
+                  ),
                 ],
               ),
             ),
@@ -449,13 +497,17 @@ class _Header extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        // Shrunk rather than cut off: at large text the arrows
+                        // leave less room than the word needs.
                         Flexible(
-                          child: Text(
-                            relativeDayLabel(day, now),
-                            key: const ValueKey('visible-day-label'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleLarge,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              relativeDayLabel(day, now),
+                              key: const ValueKey('visible-day-label'),
+                              maxLines: 1,
+                              style: theme.textTheme.titleLarge,
+                            ),
                           ),
                         ),
                         Icon(
@@ -538,30 +590,38 @@ class _DaySummary extends StatelessWidget {
       fontFeatures: const [FontFeature.tabularFigures()],
     );
 
-    // One rich line rather than a row of widgets, so a long total or a large
-    // text scale ellipsises instead of overflowing.
-    return Text.rich(
-      TextSpan(
-        children: [
-          TextSpan(text: compactDuration(tracked), style: numeric),
-          const TextSpan(text: ' tracked'),
-          if (sleep > Duration.zero) ...[
-            const TextSpan(text: '  ·  '),
-            WidgetSpan(
-              alignment: PlaceholderAlignment.middle,
-              child: Padding(
-                padding: const EdgeInsets.only(right: LuqaSpacing.xs),
-                child: Icon(Icons.bedtime_outlined, size: 13, color: muted),
-              ),
+    // Two totals that wrap as wholes, so large text never parts a number, or
+    // the moon, from what it counts.
+    return Wrap(
+      spacing: LuqaSpacing.lg,
+      children: [
+        Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(text: compactDuration(tracked), style: numeric),
+              const TextSpan(text: ' tracked'),
+            ],
+          ),
+          style: quiet,
+        ),
+        if (sleep > Duration.zero)
+          Text.rich(
+            TextSpan(
+              children: [
+                WidgetSpan(
+                  alignment: PlaceholderAlignment.middle,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: LuqaSpacing.xs),
+                    child: Icon(Icons.bedtime_outlined, size: 13, color: muted),
+                  ),
+                ),
+                TextSpan(text: compactDuration(sleep), style: numeric),
+                const TextSpan(text: ' sleep'),
+              ],
             ),
-            TextSpan(text: compactDuration(sleep), style: numeric),
-            const TextSpan(text: ' sleep'),
-          ],
-        ],
-      ),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: quiet,
+            style: quiet,
+          ),
+      ],
     );
   }
 }

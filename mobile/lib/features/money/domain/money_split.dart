@@ -158,6 +158,9 @@ SplitResult computeSplit({
         for (final participant in participants) clampBp(participant.percentBp),
       ];
       final assignedBp = bps.fold<int>(0, (sum, bp) => sum + bp);
+      // More than the whole bill for one person alone. The server refuses the
+      // figure itself, before it ever gets as far as adding them up.
+      final impossible = participants.any((p) => (p.percentBp ?? 0) > fullBp);
       // The user's percentage is the remainder, so the weights always total
       // 100% and the allocation stays exact.
       final myBp = assignedBp > fullBp ? 0 : fullBp - assignedBp;
@@ -173,7 +176,7 @@ SplitResult computeSplit({
               gifted: participant.gifted,
             ),
         ],
-        overAssigned: assignedBp > fullBp,
+        overAssigned: impossible || assignedBp > fullBp,
       );
 
     case SplitMode.amount:
@@ -218,7 +221,8 @@ int? _derivePercentBp(int part, int total) {
 /// sibling the user always covers come out right without touching anything.
 ({SplitMode mode, bool includeMe, List<SplitParticipant> participants})
 defaultSplitFor(List<Person> people) {
-  if (people.isEmpty || people.every((person) => person.defaultPercent == null)) {
+  if (people.isEmpty ||
+      people.every((person) => person.defaultPercent == null)) {
     return (
       mode: SplitMode.equal,
       includeMe: true,
@@ -236,7 +240,9 @@ defaultSplitFor(List<Person> people) {
             ? 0
             : clampBp(person.defaultPercent! * 100)),
   );
-  final flexible = people.where((person) => person.defaultPercent == null).length;
+  final flexible = people
+      .where((person) => person.defaultPercent == null)
+      .length;
   final remaining = fixedBp > fullBp ? 0 : fullBp - fixedBp;
   // The user takes one of the flexible slots, and the odd basis point with it.
   final each = flexible > 0 ? remaining ~/ (flexible + 1) : 0;

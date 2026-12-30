@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:luqa/design_system/luqa_section_header.dart';
+import 'package:luqa/design_system/luqa_segments.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/gym/application/exercise_history_provider.dart';
 import 'package:luqa/features/gym/application/gym_overview_controller.dart';
@@ -45,10 +47,10 @@ class _ExerciseHistoryScreenState extends ConsumerState<ExerciseHistoryScreen> {
       beforeSessionId: null,
     );
     final history = ref.watch(gymExerciseHistoryProvider(request));
-    final exerciseName = overview?.exerciseById(widget.exerciseId)?.name;
 
     return Scaffold(
-      appBar: AppBar(title: Text(exerciseName ?? 'Exercise history')),
+      // The name is the headline below; the bar only says what view this is.
+      appBar: AppBar(title: const Text('History')),
       body: history.when(
         loading: () => const _HistorySkeleton(),
         error: (error, _) => _HistoryError(
@@ -113,9 +115,8 @@ class _ExerciseHistoryScreenState extends ConsumerState<ExerciseHistoryScreen> {
                 ],
                 const SizedBox(height: LuqaSpacing.xl),
                 _MetricRow(points: visible),
-                const SizedBox(height: LuqaSpacing.section),
-                Text('Recent', style: Theme.of(context).textTheme.titleLarge),
-                const SizedBox(height: LuqaSpacing.md),
+                const SizedBox(height: LuqaSpacing.xl),
+                const LuqaSectionHeader('Recent'),
                 if (visible.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(
@@ -281,17 +282,13 @@ class _ChartModeToggle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: SegmentedButton<bool>(
-        segments: const [
-          ButtonSegment(value: false, label: Text('Per gym')),
-          ButtonSegment(value: true, label: Text('Across gyms')),
-        ],
-        selected: {combined},
-        showSelectedIcon: false,
-        onSelectionChanged: (selection) => onChanged(selection.first),
-      ),
+    return LuqaSegments<bool>(
+      segments: const [
+        LuqaSegment(value: false, label: 'Per gym'),
+        LuqaSegment(value: true, label: 'Across gyms'),
+      ],
+      selected: combined,
+      onChanged: onChanged,
     );
   }
 }
@@ -369,7 +366,7 @@ class _Metric extends StatelessWidget {
         children: [
           Text(
             value,
-            style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
               fontWeight: FontWeight.w700,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
@@ -433,7 +430,7 @@ class _HistoryPointRow extends StatelessWidget {
                 Text(
                   [
                     if (showLocation && location != null) location!.name,
-                    point.raw.isEmpty ? gymReferenceSummary(point) : point.raw,
+                    gymSetsSummary(point.sets, raw: point.raw),
                   ].join(' · '),
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: Theme.of(context).colorScheme.onSurfaceVariant,

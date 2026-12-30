@@ -29,6 +29,9 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
     FocusManager.instance.primaryFocus?.unfocus();
     if (!_formKey.currentState!.validate()) return;
     await HapticFeedback.selectionClick();
+    // The keyboard's own button and the one on screen can both be hit before
+    // the first of them has disabled the form.
+    if (!mounted || ref.read(authControllerProvider).isLoading) return;
     await ref
         .read(authControllerProvider.notifier)
         .signIn(

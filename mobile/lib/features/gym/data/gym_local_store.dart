@@ -19,6 +19,10 @@ class GymLocalStore {
 
   Future<Database> get _db => _store.database;
 
+  /// Rows whose write reached the server since [beginDelta], or null while no
+  /// delta is on its way.
+  Set<String>? _landed;
+
   // ---------------------------------------------------------------- reading
 
   Future<GymOverview> overview({int limit = 30}) async {
@@ -147,9 +151,7 @@ class GymLocalStore {
         limit: 1,
       );
       if (before.isNotEmpty) {
-        where.add(
-          '(s.date_key < ? OR (s.date_key = ? AND s.created_at < ?))',
-        );
+        where.add('(s.date_key < ? OR (s.date_key = ? AND s.created_at < ?))');
         args
           ..add(before.first['date_key'])
           ..add(before.first['date_key'])
@@ -162,11 +164,14 @@ class GymLocalStore {
       's.location_id FROM gym_session_exercise se '
       'JOIN gym_session s ON s.namespace = se.namespace AND s.id = se.session_id '
       'WHERE ${where.join(' AND ')} '
+      // Newest first so the limit drops the oldest entries: "last time" is
+      // the end of this list, and it is the part that has to be right.
+      //
       // Fully ordered, not just by day. Two workouts can share a date and —
       // since merging two spellings folds their entries together — one workout
       // can hold the same exercise twice. Without the last two keys the order
       // of those is arbitrary, which decides where the record badge lands.
-      'ORDER BY s.date_key ASC, s.created_at ASC, se.ord ASC LIMIT 400',
+      'ORDER BY s.date_key DESC, s.created_at DESC, se.ord DESC LIMIT 400',
       args,
     );
     final sets = await _setsFor(db, [
@@ -174,7 +179,7 @@ class GymLocalStore {
     ]);
 
     final points = markPersonalRecords([
-      for (final row in rows)
+      for (final row in rows.reversed)
         _pointFrom(row, sets[row['id']] ?? const <GymSet>[]),
     ]);
 
@@ -356,13 +361,61 @@ class GymLocalStore {
     );
   }
 
+  /// Whether this device threw the row away. Different from not having it: a
+  /// write that arrives late must not bring back something just deleted.
+  Future<bool> isRemoved(String table, String id) async {
+    final db = await _db;
+    final rows = await db.query(
+      table,
+      columns: ['id'],
+      where: 'namespace = ? AND id = ? AND removed = 1',
+      whereArgs: [namespace, id],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
   Future<void> settle(String table, String id) async {
+    // Noted before the flag drops, so a delta always sees one or the other.
+    _landed?.add(id);
     final db = await _db;
     await db.update(
       table,
       {'pending': 0},
       where: 'namespace = ? AND id = ?',
       whereArgs: [namespace, id],
+    );
+  }
+
+  /// Stops protecting a row whose change the server refused, so the next delta
+  /// that carries it can put the server's copy back.
+  Future<void> release(String table, String id) async {
+    final db = await _db;
+    await db.update(
+      table,
+      {'pending': 0, 'removed': 0},
+      where: 'namespace = ? AND id = ?',
+      whereArgs: [namespace, id],
+    );
+  }
+
+  /// Drops a row the server would not create.
+  Future<void> forget(String table, String id) async {
+    final db = await _db;
+    await db.delete(
+      table,
+      where: 'namespace = ? AND id = ?',
+      whereArgs: [namespace, id],
+    );
+  }
+
+  /// Has a collection sync from the beginning again.
+  Future<void> clearCursor(String collection) async {
+    final db = await _db;
+    await db.delete(
+      'sync_cursor',
+      where: 'namespace = ? AND collection = ?',
+      whereArgs: [namespace, collection],
     );
   }
 
@@ -377,12 +430,31 @@ class GymLocalStore {
     );
     final db = await _db;
     await db.transaction((txn) async {
-      await txn.update(
+      // A pull may have brought the server's row down before the create that
+      // points at it was answered. Then there is nothing to rename: the row
+      // this device made up is the duplicate. Renaming onto it would fail on
+      // the key, and a create that fails holds up every workout behind it.
+      final known = await txn.query(
         table,
-        {'id': to},
+        columns: ['id'],
         where: 'namespace = ? AND id = ?',
-        whereArgs: [namespace, from],
+        whereArgs: [namespace, to],
+        limit: 1,
       );
+      if (known.isEmpty) {
+        await txn.update(
+          table,
+          {'id': to},
+          where: 'namespace = ? AND id = ?',
+          whereArgs: [namespace, from],
+        );
+      } else {
+        await txn.delete(
+          table,
+          where: 'namespace = ? AND id = ?',
+          whereArgs: [namespace, from],
+        );
+      }
       if (table == 'gym_location') {
         await txn.update(
           'gym_session',
@@ -419,6 +491,28 @@ class GymLocalStore {
     to: target,
   );
 
+  /// Folds [source] into [target] here, as the server has just done there.
+  ///
+  /// The next delta carries the same thing. Waiting for it would leave the
+  /// retired exercise in the library for as long as the network stays away.
+  Future<void> applyMerge(String source, String target) async {
+    await recordMerge(source, target);
+    final db = await _db;
+    await db.transaction((txn) async {
+      await txn.update(
+        'gym_session_exercise',
+        {'exercise_id': target},
+        where: 'namespace = ? AND exercise_id = ?',
+        whereArgs: [namespace, source],
+      );
+      await txn.delete(
+        'gym_exercise',
+        where: 'namespace = ? AND id = ?',
+        whereArgs: [namespace, source],
+      );
+    });
+  }
+
   /// The id [id] became, if the server renamed it while a screen was still
   /// holding the one this device invented.
   Future<String?> resolve(String table, String? id) async => id == null
@@ -437,49 +531,133 @@ class GymLocalStore {
     return {for (final row in rows) row['id']! as String};
   }
 
-  Future<void> applyLocations(
+  /// Marks the moment a delta is asked for.
+  ///
+  /// What comes back describes the server as it was at some point after this.
+  /// A write that lands in between may or may not be in it, and by the time it
+  /// is applied nothing on the row says so any more — [settle] has cleared the
+  /// flag. The apply methods below refuse such a delta rather than guess, and
+  /// return false so it is asked for again.
+  void beginDelta() => _landed = {};
+
+  void endDelta() => _landed = null;
+
+  bool _crossed(Iterable<String> ids, Set<String> pending) {
+    final landed = _landed;
+    return landed != null &&
+        ids.any((id) => landed.contains(id) && !pending.contains(id));
+  }
+
+  Future<bool> applyLocations(
     List<GymLocation> rows,
     List<String> deleted,
   ) async {
     final db = await _db;
-    await db.transaction((txn) async {
+    return db.transaction((txn) async {
       final pending = await _pendingIds(txn, 'gym_location');
+      if (_crossed(rows.map((row) => row.id).followedBy(deleted), pending)) {
+        return false;
+      }
       for (final location in rows) {
         if (pending.contains(location.id)) continue;
         await putLocation(location, pending: false, txn: txn);
       }
       await _deleteAll(txn, 'gym_location', deleted, pending);
+      return true;
     });
   }
 
-  Future<void> applyExercises(
+  Future<bool> applyExercises(
     List<GymExercise> rows,
     List<String> deleted,
   ) async {
     final db = await _db;
-    await db.transaction((txn) async {
+    return db.transaction((txn) async {
       final pending = await _pendingIds(txn, 'gym_exercise');
+      if (_crossed(rows.map((row) => row.id).followedBy(deleted), pending)) {
+        return false;
+      }
       for (final exercise in rows) {
         if (pending.contains(exercise.id)) continue;
         await putExercise(exercise, pending: false, txn: txn);
       }
       await _deleteAll(txn, 'gym_exercise', deleted, pending);
+      return true;
     });
   }
 
-  Future<void> applySessions(
+  Future<bool> applySessions(
     List<GymSession> rows,
     List<String> deleted,
   ) async {
     final db = await _db;
-    await db.transaction((txn) async {
+    return db.transaction((txn) async {
       final pending = await _pendingIds(txn, 'gym_session');
+      if (_crossed(rows.map((row) => row.id).followedBy(deleted), pending)) {
+        return false;
+      }
       for (final session in rows) {
         if (pending.contains(session.id)) continue;
-        await putSession(session, pending: false, txn: txn);
+        await putSession(
+          await _withLastEdit(txn, session),
+          pending: false,
+          txn: txn,
+        );
       }
       await _deleteAll(txn, 'gym_session', deleted, pending);
+      return true;
     });
+  }
+
+  /// Keeps the time of the last edit when the server only heard about it.
+  ///
+  /// The server stamps a workout with when it was written there. For one
+  /// logged with no signal that is whenever the phone next found a network,
+  /// which would have yesterday's workout under way again this morning and
+  /// finished at a time nobody was training.
+  Future<GymSession> _withLastEdit(
+    DatabaseExecutor txn,
+    GymSession incoming,
+  ) async {
+    if (incoming.isFinished) return incoming;
+    final rows = await txn.query(
+      'gym_session',
+      where: 'namespace = ? AND id = ? AND removed = 0 AND ended_at IS NULL',
+      whereArgs: [namespace, incoming.id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return incoming;
+    final known = (await _hydrate(txn, rows)).single;
+    return _sameContents(known, incoming)
+        ? incoming.copyWith(updatedAt: known.updatedAt)
+        : incoming;
+  }
+
+  /// Exercise ids and names are left out: a workout does not change because
+  /// the server gave its exercise an id, or because two were merged.
+  static bool _sameContents(GymSession a, GymSession b) {
+    if (a.dateKey != b.dateKey ||
+        a.locationId != b.locationId ||
+        a.notes.trim() != b.notes.trim() ||
+        a.exercises.length != b.exercises.length) {
+      return false;
+    }
+    for (final (index, left) in a.exercises.indexed) {
+      final right = b.exercises[index];
+      if (left.notes.trim() != right.notes.trim() ||
+          left.sets.length != right.sets.length) {
+        return false;
+      }
+      for (final (order, set) in left.sets.indexed) {
+        final other = right.sets[order];
+        if (set.weight != other.weight ||
+            set.reps != other.reps ||
+            set.note != other.note) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   Future<void> _deleteAll(
@@ -611,6 +789,10 @@ class GymLocalStore {
 
   /// One true latest performance per exercise and location — what the picker
   /// shows as a placeholder when you start the same lift again.
+  ///
+  /// Only entries with something in them count. An exercise is on a workout
+  /// from the moment it is picked, so the newest entry is usually the empty
+  /// one in the workout under way, and that is not a performance.
   Future<List<GymExerciseReference>> _recentReferences(
     DatabaseExecutor db,
   ) async {
@@ -618,21 +800,24 @@ class GymLocalStore {
       'SELECT se.id, se.exercise_id, se.raw, se.notes, s.id AS session_id, '
       's.date_key, s.location_id FROM gym_session_exercise se '
       'JOIN gym_session s ON s.namespace = se.namespace AND s.id = se.session_id '
-      'WHERE se.namespace = ? AND s.removed = 0 '
+      'WHERE se.namespace = ? AND s.removed = 0 AND EXISTS ('
+      'SELECT 1 FROM gym_set st WHERE st.namespace = se.namespace '
+      'AND st.session_exercise_id = se.id '
+      'AND (st.weight IS NOT NULL OR st.reps IS NOT NULL)) '
       'ORDER BY s.date_key DESC, s.created_at DESC, se.ord DESC',
       [namespace],
     );
-    final sets = await _setsFor(db, [
-      for (final row in rows) row['id']! as String,
-    ]);
-
     final seen = <String>{};
-    final references = <GymExerciseReference>[];
-    for (final row in rows) {
-      final key =
-          '${row['exercise_id']}:${row['location_id'] ?? 'none'}';
-      if (!seen.add(key)) continue;
-      references.add(
+    final latest = [
+      for (final row in rows)
+        if (seen.add('${row['exercise_id']}:${row['location_id'] ?? 'none'}'))
+          row,
+    ];
+    final sets = await _setsFor(db, [
+      for (final row in latest) row['id']! as String,
+    ]);
+    return [
+      for (final row in latest)
         GymExerciseReference(
           exerciseId: row['exercise_id']! as String,
           sessionId: row['session_id']! as String,
@@ -642,9 +827,7 @@ class GymLocalStore {
           notes: row['notes']! as String,
           sets: sets[row['id']] ?? const [],
         ),
-      );
-    }
-    return references;
+    ];
   }
 
   Future<List<GymSession>> _sessions(
@@ -671,9 +854,15 @@ class GymLocalStore {
     final ids = [for (final row in sessionRows) row['id']! as String];
     final placeholders = List.filled(ids.length, '?').join(',');
 
+    // The name comes from the exercise rather than from the copy filed with
+    // the workout. Renaming an exercise does not touch the workouts it is on,
+    // so no delta ever brings that copy up to date.
     final exerciseRows = await db.rawQuery(
-      'SELECT * FROM gym_session_exercise WHERE namespace = ? '
-      'AND session_id IN ($placeholders) ORDER BY ord ASC',
+      'SELECT se.id, se.session_id, se.exercise_id, se.ord, se.raw, se.notes, '
+      'COALESCE(e.name, se.name) AS name FROM gym_session_exercise se '
+      'LEFT JOIN gym_exercise e ON e.namespace = se.namespace '
+      'AND e.id = se.exercise_id WHERE se.namespace = ? '
+      'AND se.session_id IN ($placeholders) ORDER BY se.ord ASC',
       [namespace, ...ids],
     );
     final sets = await _setsFor(db, [
@@ -682,17 +871,19 @@ class GymLocalStore {
 
     final bySession = <String, List<GymSessionExercise>>{};
     for (final row in exerciseRows) {
-      bySession.putIfAbsent(row['session_id']! as String, () => []).add(
-        GymSessionExercise(
-          id: row['id']! as String,
-          exerciseId: row['exercise_id']! as String,
-          name: row['name']! as String,
-          order: row['ord']! as int,
-          raw: row['raw']! as String,
-          notes: row['notes']! as String,
-          sets: sets[row['id']] ?? const [],
-        ),
-      );
+      bySession
+          .putIfAbsent(row['session_id']! as String, () => [])
+          .add(
+            GymSessionExercise(
+              id: row['id']! as String,
+              exerciseId: row['exercise_id']! as String,
+              name: row['name']! as String,
+              order: row['ord']! as int,
+              raw: row['raw']! as String,
+              notes: row['notes']! as String,
+              sets: sets[row['id']] ?? const [],
+            ),
+          );
     }
 
     return [

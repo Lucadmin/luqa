@@ -1,7 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:luqa/app/theme_mode_controller.dart';
+import 'package:luqa/core/sync/sync_overview.dart';
+import 'package:luqa/design_system/luqa_section_header.dart';
+import 'package:luqa/design_system/luqa_segments.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/auth/application/auth_controller.dart';
 import 'package:luqa/features/health/presentation/health_connect_tile.dart';
@@ -11,17 +15,19 @@ class SettingsScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final mode = ref.watch(themeModeProvider);
-    final theme = Theme.of(context);
     final authentication = ref.watch(authControllerProvider);
-    final user = authentication.value?.user;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: SafeArea(
         top: false,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+          padding: const EdgeInsets.fromLTRB(
+            LuqaSpacing.lg,
+            LuqaSpacing.md,
+            LuqaSpacing.lg,
+            LuqaSpacing.xxl,
+          ),
           children: [
             Align(
               alignment: Alignment.topCenter,
@@ -30,109 +36,41 @@ class SettingsScreen extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text('Account', style: theme.textTheme.titleLarge),
-                    const SizedBox(height: LuqaSpacing.lg),
-                    Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 28,
-                          backgroundColor: theme.colorScheme.primary,
-                          foregroundColor: theme.colorScheme.onPrimary,
-                          child: Text(
-                            user?.initial ?? 'L',
-                            style: theme.textTheme.titleLarge,
-                          ),
-                        ),
-                        const SizedBox(width: LuqaSpacing.lg),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                user?.displayName ?? 'Luqa',
-                                style: theme.textTheme.titleMedium,
-                              ),
-                              if (user?.email.isNotEmpty == true) ...[
-                                const SizedBox(height: LuqaSpacing.xs),
-                                Text(
-                                  user!.email,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: LuqaSpacing.section),
-                    Text('Appearance', style: theme.textTheme.titleLarge),
-                    const SizedBox(height: LuqaSpacing.md),
-                    SegmentedButton<ThemeMode>(
+                    const _Account(),
+                    const SizedBox(height: LuqaSpacing.xl),
+                    const LuqaSectionHeader('Appearance'),
+                    LuqaSegments<ThemeMode>(
                       segments: const [
-                        ButtonSegment(
-                          value: ThemeMode.system,
-                          icon: Icon(Icons.brightness_auto_outlined),
-                          label: Text('System'),
-                        ),
-                        ButtonSegment(
-                          value: ThemeMode.light,
-                          icon: Icon(Icons.light_mode_outlined),
-                          label: Text('Light'),
-                        ),
-                        ButtonSegment(
-                          value: ThemeMode.dark,
-                          icon: Icon(Icons.dark_mode_outlined),
-                          label: Text('Dark'),
-                        ),
+                        LuqaSegment(value: ThemeMode.system, label: 'System'),
+                        LuqaSegment(value: ThemeMode.light, label: 'Light'),
+                        LuqaSegment(value: ThemeMode.dark, label: 'Dark'),
                       ],
-                      selected: {mode},
-                      onSelectionChanged: (selection) => ref
-                          .read(themeModeProvider.notifier)
-                          .select(selection.first),
+                      selected: ref.watch(themeModeProvider),
+                      onChanged: ref.read(themeModeProvider.notifier).select,
                     ),
-                    const SizedBox(height: LuqaSpacing.section),
-                    Text('Integrations', style: theme.textTheme.titleLarge),
-                    const SizedBox(height: LuqaSpacing.sm),
+                    const SizedBox(height: LuqaSpacing.xl),
+                    const LuqaSectionHeader('Sync'),
+                    const _SyncRow(),
+                    const Divider(),
                     const HealthConnectTile(),
-                    const Divider(height: LuqaSpacing.section),
-                    const ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      minTileHeight: 56,
-                      leading: Icon(Icons.event_outlined),
-                      title: Text('Calendar'),
-                      subtitle: Text('Google Calendar sync follows'),
-                    ),
-                    const SizedBox(height: LuqaSpacing.section),
-                    Text('Build tools', style: theme.textTheme.titleLarge),
-                    const SizedBox(height: LuqaSpacing.sm),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      minTileHeight: 56,
-                      leading: const Icon(Icons.palette_outlined),
-                      title: const Text('Component gallery'),
-                      subtitle: const Text(
-                        'Theme tokens and reusable primitives',
+                    if (kDebugMode) ...[
+                      const Divider(),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.palette_outlined),
+                        title: const Text('Component gallery'),
+                        subtitle: const Text('Debug builds only'),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => context.push('/gallery'),
                       ),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => context.push('/gallery'),
-                    ),
+                    ],
                     const SizedBox(height: LuqaSpacing.section),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: authentication.isLoading
-                            ? null
-                            : () => ref
-                                  .read(authControllerProvider.notifier)
-                                  .signOut(),
-                        icon: const Icon(Icons.logout_rounded),
-                        label: Text(
-                          authentication.isLoading
-                              ? 'Signing out…'
-                              : 'Sign out',
-                        ),
+                    OutlinedButton(
+                      onPressed: authentication.isLoading
+                          ? null
+                          : () => _signOut(context, ref),
+                      child: Text(
+                        authentication.isLoading ? 'Signing out…' : 'Sign out',
                       ),
                     ),
                   ],
@@ -142,6 +80,111 @@ class SettingsScreen extends ConsumerWidget {
           ],
         ),
       ),
+    );
+  }
+
+  Future<void> _signOut(BuildContext context, WidgetRef ref) async {
+    final waiting = ref.read(syncOverviewProvider).pending;
+    if (waiting > 0) {
+      final leave = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(
+            waiting == 1
+                ? '1 change not synced yet'
+                : '$waiting changes not synced yet',
+          ),
+          content: const Text(
+            'They stay on this phone and sync when you sign in here again.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Sign out'),
+            ),
+          ],
+        ),
+      );
+      if (leave != true || !context.mounted) return;
+    }
+    await ref.read(authControllerProvider.notifier).signOut();
+  }
+}
+
+class _Account extends ConsumerWidget {
+  const _Account();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final user = ref.watch(authControllerProvider).value?.user;
+    return Row(
+      children: [
+        CircleAvatar(
+          radius: 24,
+          backgroundColor: LuqaPalette.of(context).raised,
+          foregroundColor: theme.colorScheme.onSurface,
+          child: Text(user?.initial ?? 'L', style: theme.textTheme.titleMedium),
+        ),
+        const SizedBox(width: LuqaSpacing.lg),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                user?.displayName ?? 'Luqa',
+                style: theme.textTheme.titleMedium,
+              ),
+              if (user != null && user.email.isNotEmpty)
+                Text(
+                  user.email,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Whether everything done on this phone has reached the server.
+class _SyncRow extends ConsumerWidget {
+  const _SyncRow();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final sync = ref.watch(syncOverviewProvider);
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(
+        sync.pending == 0
+            ? Icons.cloud_done_outlined
+            : Icons.cloud_upload_outlined,
+      ),
+      title: Text(switch (sync.pending) {
+        0 => 'Everything is synced',
+        1 => '1 change waiting',
+        final count => '$count changes waiting',
+      }),
+      subtitle: sync.error == null ? null : Text(sync.error!),
+      trailing: sync.isSyncing
+          ? const SizedBox.square(
+              dimension: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : sync.pending == 0
+          ? null
+          : TextButton(
+              onPressed: () => syncEverything(ref),
+              child: const Text('Sync now'),
+            ),
     );
   }
 }

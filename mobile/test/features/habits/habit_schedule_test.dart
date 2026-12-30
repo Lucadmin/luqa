@@ -265,10 +265,7 @@ void main() {
   group('periodRange', () {
     test('a week starts on the account\'s own first day', () {
       // 2026-03-11 is a Wednesday.
-      final monday = periodRange(
-        HabitScheduleType.timesPerWeek,
-        '2026-03-11',
-      );
+      final monday = periodRange(HabitScheduleType.timesPerWeek, '2026-03-11');
       expect(monday.from, '2026-03-09');
       expect(monday.to, '2026-03-15');
 
@@ -305,15 +302,30 @@ void main() {
   group('goals', () {
     test('a task is met by any progress at all', () {
       final task = habit();
-      expect(isGoalMet(task, const HabitProgress(count: 0, seconds: 0)), isFalse);
-      expect(isGoalMet(task, const HabitProgress(count: 1, seconds: 0)), isTrue);
+      expect(
+        isGoalMet(task, const HabitProgress(count: 0, seconds: 0)),
+        isFalse,
+      );
+      expect(
+        isGoalMet(task, const HabitProgress(count: 1, seconds: 0)),
+        isTrue,
+      );
     });
 
     test('a count is met at its target and fills proportionally', () {
       final water = habit(goalType: HabitGoalType.count, targetCount: 4);
-      expect(goalFraction(water, const HabitProgress(count: 1, seconds: 0)), 0.25);
-      expect(isGoalMet(water, const HabitProgress(count: 3, seconds: 0)), isFalse);
-      expect(isGoalMet(water, const HabitProgress(count: 4, seconds: 0)), isTrue);
+      expect(
+        goalFraction(water, const HabitProgress(count: 1, seconds: 0)),
+        0.25,
+      );
+      expect(
+        isGoalMet(water, const HabitProgress(count: 3, seconds: 0)),
+        isFalse,
+      );
+      expect(
+        isGoalMet(water, const HabitProgress(count: 4, seconds: 0)),
+        isTrue,
+      );
     });
 
     test('overshooting a count does not push the ring past full', () {
@@ -323,15 +335,24 @@ void main() {
 
     test('a duration is met at its target in seconds', () {
       final focus = habit(goalType: HabitGoalType.time, targetSeconds: 1800);
-      expect(isGoalMet(focus, const HabitProgress(count: 0, seconds: 1799)), isFalse);
-      expect(isGoalMet(focus, const HabitProgress(count: 0, seconds: 1800)), isTrue);
+      expect(
+        isGoalMet(focus, const HabitProgress(count: 0, seconds: 1799)),
+        isFalse,
+      );
+      expect(
+        isGoalMet(focus, const HabitProgress(count: 0, seconds: 1800)),
+        isTrue,
+      );
     });
 
     test('a zero target cannot make every day complete by default', () {
       // A misconfigured target of zero would otherwise be met by no progress
       // at all, which would silently mark every day done.
       final broken = habit(goalType: HabitGoalType.count, targetCount: 0);
-      expect(isGoalMet(broken, const HabitProgress(count: 0, seconds: 0)), isFalse);
+      expect(
+        isGoalMet(broken, const HabitProgress(count: 0, seconds: 0)),
+        isFalse,
+      );
     });
   });
 

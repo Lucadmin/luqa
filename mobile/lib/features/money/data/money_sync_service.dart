@@ -39,7 +39,7 @@ class MoneySyncService {
       );
 
       await store.setCurrency(response.settings.currency);
-      final more = await _apply(response.collections);
+      final more = await _apply(response.collections, cursors);
       if (!more) return;
     }
   }
@@ -50,7 +50,10 @@ class MoneySyncService {
   /// Order matters: people and groups land before the expenses and payments
   /// that point at them, so the device is never briefly holding a bill whose
   /// participants it does not know.
-  Future<bool> _apply(api.SyncCollections page) async {
+  Future<bool> _apply(
+    api.SyncCollections page,
+    Map<String, String> asked,
+  ) async {
     var more = false;
 
     final people = page.people.orElse(null);
@@ -59,7 +62,12 @@ class MoneySyncService {
         people.rows.map(personFromApi).toList(growable: false),
         people.deleted.toList(growable: false),
       );
-      more |= await _advance('people', people.cursor.orElse(null), people.hasMore);
+      more |= await _advance(
+        'people',
+        asked,
+        people.cursor.orElse(null),
+        people.hasMore,
+      );
     }
 
     final groups = page.groups.orElse(null);
@@ -68,7 +76,12 @@ class MoneySyncService {
         groups.rows.map(groupFromApi).toList(growable: false),
         groups.deleted.toList(growable: false),
       );
-      more |= await _advance('groups', groups.cursor.orElse(null), groups.hasMore);
+      more |= await _advance(
+        'groups',
+        asked,
+        groups.cursor.orElse(null),
+        groups.hasMore,
+      );
     }
 
     final expenses = page.expenses.orElse(null);
@@ -77,7 +90,12 @@ class MoneySyncService {
         expenses.rows.map(expenseFromApi).toList(growable: false),
         expenses.deleted.toList(growable: false),
       );
-      more |= await _advance('expenses', expenses.cursor.orElse(null), expenses.hasMore);
+      more |= await _advance(
+        'expenses',
+        asked,
+        expenses.cursor.orElse(null),
+        expenses.hasMore,
+      );
     }
 
     final settlements = page.settlements.orElse(null);
@@ -88,6 +106,7 @@ class MoneySyncService {
       );
       more |= await _advance(
         'settlements',
+        asked,
         settlements.cursor.orElse(null),
         settlements.hasMore,
       );
@@ -100,8 +119,19 @@ class MoneySyncService {
   ///
   /// A null cursor means the collection has never had a row; there is nothing
   /// to remember and the one already held — if any — stays.
-  Future<bool> _advance(String name, String? cursor, bool hasMore) async {
-    if (cursor != null) await store.setCursor(name, cursor);
+  ///
+  /// So does one that moved while the page was on its way. A refused write
+  /// sends its collection back to the start, and writing this page's cursor
+  /// over that would skip the very rows it went back for.
+  Future<bool> _advance(
+    String name,
+    Map<String, String> asked,
+    String? cursor,
+    bool hasMore,
+  ) async {
+    if (cursor != null && await store.cursor(name) == asked[name]) {
+      await store.setCursor(name, cursor);
+    }
     return hasMore;
   }
 }

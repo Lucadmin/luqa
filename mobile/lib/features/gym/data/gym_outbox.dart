@@ -1,6 +1,7 @@
 import 'package:luqa/core/sync/outbox.dart';
 import 'package:luqa/features/gym/data/gym_json.dart';
 import 'package:luqa/features/gym/data/gym_repository.dart';
+import 'package:luqa/features/gym/domain/gym_math.dart';
 import 'package:luqa/features/gym/domain/gym_models.dart';
 
 /// The writes the gym log can make while offline.
@@ -20,13 +21,16 @@ sealed class GymMutation implements PendingMutation {
   @override
   String describe() => switch (this) {
     CreateSession(:final session) => "${session.dateKey}'s workout",
-    SaveSession(:final write) => write.exercises.isEmpty
-        ? "your ${write.dateKey} workout"
-        : 'your ${write.dateKey} workout '
-              '(${write.exercises.length} exercises)',
-    EndSession(:final dateKey, :final endedAt) => endedAt == null
-        ? "reopening your $dateKey workout"
-        : "finishing your $dateKey workout",
+    SaveSession(:final write) =>
+      write.exercises.isEmpty
+          ? "your ${write.dateKey} workout"
+          : 'your ${write.dateKey} workout '
+                '(${write.exercises.length} '
+                '${write.exercises.length == 1 ? 'exercise' : 'exercises'})',
+    EndSession(:final dateKey, :final endedAt) =>
+      endedAt == null
+          ? "reopening your $dateKey workout"
+          : "finishing your $dateKey workout",
     DeleteSession(:final dateKey) => "deleting your $dateKey workout",
     CreateLocation(:final location) => 'the gym ${location.name}',
     UpdateLocation(:final name) => 'your edit to ${name ?? 'a gym'}',
@@ -331,8 +335,7 @@ List<GymMutation> foldGym(List<GymMutation> queue, GymMutation next) {
       // editor can still flush one last autosave as the screen closes behind
       // a delete, and sending it would resurrect what was just thrown away.
       if (queue.any(
-        (pending) =>
-            pending is DeleteSession && pending.sessionId == sessionId,
+        (pending) => pending is DeleteSession && pending.sessionId == sessionId,
       )) {
         return queue;
       }
@@ -365,8 +368,7 @@ List<GymMutation> foldGym(List<GymMutation> queue, GymMutation next) {
       // Same reasoning as a save: a workout on its way to being deleted is not
       // worth finishing first.
       if (queue.any(
-        (pending) =>
-            pending is DeleteSession && pending.sessionId == sessionId,
+        (pending) => pending is DeleteSession && pending.sessionId == sessionId,
       )) {
         return queue;
       }
@@ -413,8 +415,7 @@ List<GymMutation> foldGym(List<GymMutation> queue, GymMutation next) {
       // Renaming something and then removing it leaves only the removal.
       return [
         for (final pending in queue)
-          if (!(pending is UpdateExercise &&
-              pending.exerciseId == exerciseId))
+          if (!(pending is UpdateExercise && pending.exerciseId == exerciseId))
             pending,
         next,
       ];
@@ -473,6 +474,10 @@ List<GymMutation> foldGym(List<GymMutation> queue, GymMutation next) {
 /// Exercise ids are the interesting part: an exercise typed by name has none
 /// until the server resolves it, so the local copy keeps a placeholder id and
 /// adopts the real one after the save lands.
+///
+/// Rows nothing was entered in are left out, as the server leaves them out, so
+/// the workout reads the same on both sides of a sync.
+///
 /// [at] is when the save happened, which is what makes the workout count as
 /// still going. Whether it is finished is not a save's business — only
 /// [EndSession] moves that.
@@ -495,17 +500,20 @@ GymSession applyWrite(
         exerciseId: exercise.exerciseId ?? '',
         name: exercise.name,
         order: index,
-        raw: [
-          for (final set in exercise.sets) formatGymSet(_toSet(set)),
-        ].join(', '),
+        raw: formatSetLine(_filledSets(exercise)),
         notes: exercise.notes,
-        sets: [for (final set in exercise.sets) _toSet(set)],
+        sets: _filledSets(exercise),
       ),
   ],
 );
 
-GymSet _toSet(GymSetWrite write) =>
-    GymSet(weight: write.weight, reps: write.reps, note: write.note);
+List<GymSet> _filledSets(GymExerciseWrite exercise) => [
+  for (final set in exercise.sets)
+    if (set.weight != null ||
+        set.reps != null ||
+        (set.note?.trim().isNotEmpty ?? false))
+      GymSet(weight: set.weight, reps: set.reps, note: set.note),
+];
 
 /// Lays the queue over a server snapshot, so what the user sees is what they
 /// did, whether or not it has been sent yet.

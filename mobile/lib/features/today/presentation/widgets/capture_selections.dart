@@ -78,6 +78,32 @@ class CaptureSelections extends ConsumerWidget {
           icon: Icons.label_outline_rounded,
           onTap: pickCategory,
         ),
+        if (frequent.isNotEmpty)
+          // One line however large the text is: a second would push who was
+          // there under the keyboard.
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              spacing: LuqaSpacing.sm,
+              children: [
+                for (final category in frequent.take(3))
+                  TextButton(
+                    key: ValueKey(
+                      '$keyPrefix-category-shortcut-${category.id}',
+                    ),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                      foregroundColor: Theme.of(context).colorScheme.onSurface,
+                      backgroundColor: category.id == categoryId
+                          ? LuqaPalette.of(context).raised
+                          : null,
+                    ),
+                    onPressed: () => onCategoryChanged(category.id),
+                    child: Text(category.name),
+                  ),
+              ],
+            ),
+          ),
         _SelectionRow(
           key: ValueKey('$keyPrefix-people'),
           label: 'With',
@@ -111,31 +137,6 @@ class CaptureSelections extends ConsumerWidget {
                 ),
             ],
           ),
-        Wrap(
-          spacing: LuqaSpacing.sm,
-          runSpacing: LuqaSpacing.xs,
-          children: [
-            for (final category in frequent.take(3))
-              TextButton(
-                key: ValueKey('$keyPrefix-category-shortcut-${category.id}'),
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(48, 48),
-                  foregroundColor: Theme.of(context).colorScheme.onSurface,
-                  backgroundColor: category.id == categoryId
-                      ? LuqaPalette.of(context).raised
-                      : null,
-                ),
-                onPressed: () => onCategoryChanged(category.id),
-                child: Text(category.name),
-              ),
-            TextButton(
-              key: ValueKey('$keyPrefix-all-categories'),
-              style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-              onPressed: pickCategory,
-              child: const Text('All categories'),
-            ),
-          ],
-        ),
       ],
     );
   }

@@ -207,30 +207,33 @@ void main() {
     expect(logs.map((log) => log.date), ['2026-03-11']);
   });
 
-  test('archiving keeps the habit and its logs, out of the live list', () async {
-    final habit = await repository.createHabit(draft());
-    await repository.writeLog(
-      HabitLog(
-        habitId: habit.id,
-        date: '2026-03-11',
-        count: 1,
-        seconds: 0,
-        runningSince: null,
-        completedAt: _now,
-      ),
-    );
+  test(
+    'archiving keeps the habit and its logs, out of the live list',
+    () async {
+      final habit = await repository.createHabit(draft());
+      await repository.writeLog(
+        HabitLog(
+          habitId: habit.id,
+          date: '2026-03-11',
+          count: 1,
+          seconds: 0,
+          runningSince: null,
+          completedAt: _now,
+        ),
+      );
 
-    await repository.archiveHabit(habit.id);
+      await repository.archiveHabit(habit.id);
 
-    final habits = await repository.loadHabits();
-    expect(habits.single.archived, isTrue);
-    // The record of what was done is not what was archived.
-    final logs = await repository.loadLogs(
-      from: '2026-03-01',
-      to: '2026-03-31',
-    );
-    expect(logs, hasLength(1));
-  });
+      final habits = await repository.loadHabits();
+      expect(habits.single.archived, isTrue);
+      // The record of what was done is not what was archived.
+      final logs = await repository.loadLogs(
+        from: '2026-03-01',
+        to: '2026-03-31',
+      );
+      expect(logs, hasLength(1));
+    },
+  );
 
   test('a reorder is reflected in the next read', () async {
     final one = await repository.createHabit(draft(name: 'One'));

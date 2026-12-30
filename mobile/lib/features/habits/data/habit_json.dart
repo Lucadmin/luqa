@@ -165,7 +165,9 @@ Habit habitFromJson(Map<String, Object?> value) => Habit(
   targetSeconds: value['targetSeconds']! as int,
   categoryId: value['categoryId'] as String?,
   scheduleType: scheduleTypeFromName(value['scheduleType'] as String?),
-  weekdays: [for (final day in value['weekdays']! as List<Object?>) day! as int],
+  weekdays: [
+    for (final day in value['weekdays']! as List<Object?>) day! as int,
+  ],
   weekInterval: value['weekInterval']! as int,
   intervalDays: value['intervalDays']! as int,
   // Absent in anything queued or cached by a build from before rolling

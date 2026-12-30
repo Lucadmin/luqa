@@ -1,3 +1,4 @@
+import 'package:luqa/features/people/domain/calendar_days.dart';
 import 'package:luqa/features/people/domain/person.dart';
 
 /// The arithmetic the People tab runs on: who is coming up, who has been left
@@ -120,7 +121,7 @@ List<OverdueContact> overdueContacts(
     if (cadence == null || cadence <= 0) continue;
     final seen = resolve(person);
     if (seen == null) continue;
-    final days = _wholeDaysBetween(seen, from);
+    final days = calendarDaysBetween(seen, from);
     if (days <= cadence) continue;
     found.add(
       OverdueContact(person: person, daysSince: days, cadenceDays: cadence),
@@ -284,14 +285,6 @@ List<PeopleInCity> peopleByCity(Iterable<Person> people) {
     return byCity != 0 ? byCity : a.key.compareTo(b.key);
   });
   return cities;
-}
-
-/// Whole days between two instants, by calendar day rather than by elapsed
-/// hours: "yesterday evening to this morning" is one day, not zero.
-int _wholeDaysBetween(DateTime earlier, DateTime later) {
-  final from = DateTime(earlier.year, earlier.month, earlier.day);
-  final to = DateTime(later.year, later.month, later.day);
-  return to.difference(from).inDays;
 }
 
 /// Elapsed time as a person would say it: "3 days", "5 weeks", "8 months".

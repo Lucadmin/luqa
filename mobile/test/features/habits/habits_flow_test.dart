@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luqa/features/habits/domain/habit.dart';
 import 'package:luqa/features/habits/presentation/habits_screen.dart';
+import 'package:luqa/features/habits/presentation/widgets/habit_insights.dart';
 import 'package:luqa/features/habits/presentation/widgets/habits_strip.dart';
 
 import '../../helpers/fake_habits_repository.dart';
@@ -45,20 +46,21 @@ Future<void> shiftTimeline(WidgetTester tester, int days) async {
 }
 
 void main() {
-  testWidgets('Today shows the habits due today, and not the ones that are not', (
-    tester,
-  ) async {
-    await pumpLuqa(tester);
+  testWidgets(
+    'Today shows the habits due today, and not the ones that are not',
+    (tester) async {
+      await pumpLuqa(tester);
 
-    expect(find.byType(HabitsStrip), findsOneWidget);
-    expect(find.byKey(const ValueKey('habit-chip-read')), findsOneWidget);
-    expect(find.byKey(const ValueKey('habit-chip-water')), findsOneWidget);
-    // Mondays only, and the pinned day is a Thursday — so it is not on the
-    // strip at all, however far it is scrolled.
-    await scrollStripTo(tester, 'habit-chip-focus');
-    expect(find.byKey(const ValueKey('habit-chip-focus')), findsOneWidget);
-    expect(find.byKey(const ValueKey('habit-chip-stretch')), findsNothing);
-  });
+      expect(find.byType(HabitsStrip), findsOneWidget);
+      expect(find.byKey(const ValueKey('habit-chip-read')), findsOneWidget);
+      expect(find.byKey(const ValueKey('habit-chip-water')), findsOneWidget);
+      // Mondays only, and the pinned day is a Thursday — so it is not on the
+      // strip at all, however far it is scrolled.
+      await scrollStripTo(tester, 'habit-chip-focus');
+      expect(find.byKey(const ValueKey('habit-chip-focus')), findsOneWidget);
+      expect(find.byKey(const ValueKey('habit-chip-stretch')), findsNothing);
+    },
+  );
 
   testWidgets('the strip says how the day is going', (tester) async {
     await pumpLuqa(tester);
@@ -67,9 +69,7 @@ void main() {
     expect(find.text('0/3'), findsOneWidget);
     // The chip is terse; the sentence lives in the semantics label.
     expect(
-      tester
-          .getSemantics(find.byKey(const ValueKey('habits-strip-all')))
-          .label,
+      tester.getSemantics(find.byKey(const ValueKey('habits-strip-all'))).label,
       'Habits, 0 of 3 done',
     );
   });
@@ -271,7 +271,7 @@ void main() {
 
     await tester.enterText(find.byKey(const ValueKey('habit-name')), 'Walk');
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('habit-save')));
+    await tester.tap(find.widgetWithText(FilledButton, 'Add habit'));
     await tester.pumpAndSettle();
 
     expect(await habits.loadHabits(), hasLength(1));
@@ -279,36 +279,38 @@ void main() {
     expect(find.text('Walk'), findsOneWidget);
   });
 
-  testWidgets('an every-few-days habit can be set to count from the last time', (
-    tester,
-  ) async {
-    final habits = FakeHabitsRepository(now: fixedNow);
-    await pumpLuqa(tester, habitsRepository: habits);
-    await openHabits(tester);
+  testWidgets(
+    'an every-few-days habit can be set to count from the last time',
+    (tester) async {
+      final habits = FakeHabitsRepository(now: fixedNow);
+      await pumpLuqa(tester, habitsRepository: habits);
+      await openHabits(tester);
 
-    await tester.tap(find.byKey(const ValueKey('habits-new')));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const ValueKey('habit-name')), 'Shave');
-    await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('habits-new')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('habit-name')), 'Shave');
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Every N'));
-    await tester.pumpAndSettle();
-    // The default interval is two days, so the choice is offered.
-    await tester.tap(find.text('From the last time'));
-    await tester.pumpAndSettle();
-    expect(
-      find.textContaining('Miss one and the whole cycle shifts along.'),
-      findsOneWidget,
-    );
-    expect(find.text('Every 2 days · from the last'), findsOneWidget);
+      await tester.tap(find.text('Interval'));
+      await tester.pumpAndSettle();
+      // The default interval is two days, so the choice is offered.
+      await tester.ensureVisible(find.text('From the last time'));
+      await tester.tap(find.text('From the last time'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Miss one and the whole cycle shifts along.'),
+        findsOneWidget,
+      );
+      expect(find.text('Every 2 days · from the last'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('habit-save')));
-    await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Add habit'));
+      await tester.pumpAndSettle();
 
-    final saved = (await habits.loadHabits()).single;
-    expect(saved.scheduleType, HabitScheduleType.interval);
-    expect(saved.intervalFromLastDone, isTrue);
-  });
+      final saved = (await habits.loadHabits()).single;
+      expect(saved.scheduleType, HabitScheduleType.interval);
+      expect(saved.intervalFromLastDone, isTrue);
+    },
+  );
 
   testWidgets('a one-day interval is not offered the choice', (tester) async {
     await pumpLuqa(tester, habitsRepository: FakeHabitsRepository());
@@ -316,11 +318,12 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('habits-new')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Every N'));
+    await tester.tap(find.text('Interval'));
     await tester.pumpAndSettle();
     expect(find.text('From the last time'), findsOneWidget);
 
     // Counted from either end, every day is every day.
+    await tester.ensureVisible(find.byTooltip('Fewer'));
     await tester.tap(find.byTooltip('Fewer'));
     await tester.pumpAndSettle();
     expect(find.text('Every day'), findsWidgets);
@@ -335,77 +338,102 @@ void main() {
     await tester.pumpAndSettle();
 
     final save = tester.widget<FilledButton>(
-      find.byKey(const ValueKey('habit-save')),
+      find.widgetWithText(FilledButton, 'Add habit'),
     );
     expect(save.onPressed, isNull);
   });
 
-  testWidgets('logging time on a linked category moves its habit there and then', (
+  testWidgets(
+    'logging time on a linked category moves its habit there and then',
+    (tester) async {
+      await pumpLuqa(
+        tester,
+        habitsRepository: FakeHabitsRepository(
+          now: fixedNow,
+          habits: [
+            // A habit whose progress *is* tracked time: nothing is ever written
+            // against it directly, so the only thing that can move it is a block
+            // appearing on the timeline. Fifty minutes against the half hour
+            // already on the day, so it takes one more block to finish.
+            Habit(
+              id: 'deep',
+              name: 'Deep work',
+              icon: null,
+              colorValue: 0xFF6366F1,
+              order: 0,
+              goalType: HabitGoalType.time,
+              goalPeriod: HabitGoalPeriod.day,
+              targetCount: 1,
+              targetSeconds: 50 * 60,
+              categoryId: 'food',
+              scheduleType: HabitScheduleType.daily,
+              weekdays: const [],
+              weekInterval: 1,
+              intervalDays: 2,
+              intervalFromLastDone: false,
+              timesPerPeriod: 3,
+              anchorDate: null,
+              dates: const [],
+              excludedDates: const [],
+              archived: false,
+              createdAt: DateTime(2026, 1, 1),
+            ),
+          ],
+        ),
+      );
+
+      expect(find.text('0/1'), findsOneWidget);
+
+      // Compose a half-hour block on the grid and file it under the habit's
+      // category — the ordinary way time gets logged.
+      await tapTimelineAt(tester, const Offset(200, 560));
+      await tester.tap(find.text('Food'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('save-draft-button')));
+      await tester.pumpAndSettle();
+
+      // No sync round, no visit to the habits screen: the strip already knows.
+      expect(find.text('0/1'), findsNothing);
+      expect(
+        tester
+            .getSemantics(find.byKey(const ValueKey('habits-strip-all')))
+            .label,
+        'Habits, 1 of 1 done',
+      );
+    },
+  );
+
+  testWidgets('the look-back shows each habit, and only runs worth naming', (
     tester,
   ) async {
-    await pumpLuqa(
-      tester,
-      habitsRepository: FakeHabitsRepository(
-        now: fixedNow,
-        habits: [
-          // A habit whose progress *is* tracked time: nothing is ever written
-          // against it directly, so the only thing that can move it is a block
-          // appearing on the timeline. Fifty minutes against the half hour
-          // already on the day, so it takes one more block to finish.
-          Habit(
-            id: 'deep',
-            name: 'Deep work',
-            icon: null,
-            colorValue: 0xFF6366F1,
-            order: 0,
-            goalType: HabitGoalType.time,
-            goalPeriod: HabitGoalPeriod.day,
-            targetCount: 1,
-            targetSeconds: 50 * 60,
-            categoryId: 'food',
-            scheduleType: HabitScheduleType.daily,
-            weekdays: const [],
-            weekInterval: 1,
-            intervalDays: 2,
-            intervalFromLastDone: false,
-            timesPerPeriod: 3,
-            anchorDate: null,
-            dates: const [],
-            excludedDates: const [],
-            archived: false,
-            createdAt: DateTime(2026, 1, 1),
-          ),
-        ],
-      ),
-    );
-
-    expect(find.text('0/1'), findsOneWidget);
-
-    // Compose a half-hour block on the grid and file it under the habit's
-    // category — the ordinary way time gets logged.
-    await tapTimelineAt(tester, const Offset(200, 560));
-    await tester.tap(find.text('Food'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('save-draft-button')));
-    await tester.pumpAndSettle();
-
-    // No sync round, no visit to the habits screen: the strip already knows.
-    expect(find.text('0/1'), findsNothing);
-    expect(
-      tester.getSemantics(find.byKey(const ValueKey('habits-strip-all'))).label,
-      'Habits, 1 of 1 done',
-    );
-  });
-
-  testWidgets('insights show a streak for each habit', (tester) async {
     await pumpLuqa(tester);
     await openHabits(tester);
 
-    await tester.tap(find.text('Insights'));
+    await tester.tap(find.text('History'));
     await tester.pumpAndSettle();
 
-    // Every habit is here, due today or not.
-    expect(find.text('Stretch'), findsOneWidget);
-    expect(find.byIcon(Icons.local_fire_department_rounded), findsNWidgets(4));
+    // Every habit is here, due today or not, each with what was done of what
+    // was asked.
+    for (final name in ['Read', 'Water', 'Deep work', 'Stretch']) {
+      expect(
+        find.descendant(
+          of: find.byType(HabitInsights),
+          matching: find.text(name, skipOffstage: false),
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+    }
+    expect(find.textContaining(' of ', skipOffstage: false), findsWidgets);
+    // Yesterday was missed, so no daily habit has a current run — and none of
+    // them says so with a zero.
+    expect(find.textContaining(RegExp(r'^[01] in a row')), findsNothing);
+    expect(
+      find.textContaining(RegExp(r'Best run \d'), skipOffstage: false),
+      findsWidgets,
+    );
+    expect(find.byIcon(Icons.local_fire_department_rounded), findsNothing);
+    // The week strip picks a day, which the look-back has no use for.
+    expect(find.byTooltip('Previous week'), findsNothing);
   });
 }

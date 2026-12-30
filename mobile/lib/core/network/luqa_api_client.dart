@@ -180,9 +180,7 @@ abstract interface class LuqaApi {
 
   Future<void> deleteGroup(String id);
 
-  Future<api.Settlement> createSettlement(
-    api.CreateSettlementRequest request,
-  );
+  Future<api.Settlement> createSettlement(api.CreateSettlementRequest request);
 
   Future<void> deleteSettlement(String id);
 
@@ -236,6 +234,15 @@ class LuqaApiClient implements LuqaApi {
   static const _syncTimeout = Duration(seconds: 60);
   static const _refreshLeeway = Duration(seconds: 30);
 
+  /// How long a refresh may keep running after the requests waiting on it have
+  /// given up. The server retires the old token before it answers, so a
+  /// response that arrives late is not stale — it is the only copy of the only
+  /// token that still works.
+  static const _refreshPatience = Duration(seconds: 60);
+
+  /// Telling the server is a courtesy the user should not have to wait for.
+  static const _signOutPatience = Duration(seconds: 5);
+
   final SecureCredentialStore credentialStore;
   final http.Client httpClient;
   final DateTime Function() _now;
@@ -249,6 +256,15 @@ class LuqaApiClient implements LuqaApi {
   Future<StoredMobileSession?>? _restoring;
   Future<StoredMobileSession>? _refreshing;
   bool _restored = false;
+
+  /// Bumped whenever a session begins or ends here, so work started under the
+  /// last one can tell that it is no longer wanted.
+  int _epoch = 0;
+
+  /// Set when a brand new token already looked expired, which says the phone's
+  /// clock is wrong rather than the token. From then on only the server's word
+  /// counts.
+  bool _clockIsWrong = false;
 
   static String _resolveBasePath(String baseUrl, {required bool requireHttps}) {
     final normalized = baseUrl.endsWith('/')
@@ -323,8 +339,7 @@ class LuqaApiClient implements LuqaApi {
 
     final stored = StoredMobileSession.fromCredentials(response);
     await credentialStore.writeSession(stored);
-    _session = stored;
-    _restored = true;
+    _startEpoch(stored);
     return stored;
   }
 
@@ -335,16 +350,28 @@ class LuqaApiClient implements LuqaApi {
         (client) => api.AuthenticationApi(
           client,
         ).revokeMobileSession().timeout(_requestTimeout),
-      );
+      ).timeout(_signOutPatience);
     } on Object {
       // Local sign-out must remain possible when the device is offline. The
       // unreachable server session still expires and can be revoked later.
     } finally {
-      _session = null;
-      _restored = true;
+      _startEpoch(null);
       await credentialStore.clearSession();
     }
   }
+
+  void _startEpoch(StoredMobileSession? session) {
+    _epoch++;
+    _session = session;
+    _restored = true;
+    // One still running belongs to whoever was signed in before.
+    _refreshing = null;
+    if (session != null) _checkClock(session);
+  }
+
+  void _checkClock(StoredMobileSession issued) => _clockIsWrong = !issued
+      .accessExpiresAt
+      .isAfter(_now().add(_refreshLeeway));
 
   @override
   Future<List<api.Category>> listCategories() => _authorized((client) async {
@@ -421,8 +448,9 @@ class LuqaApiClient implements LuqaApi {
 
   @override
   Future<void> deleteTimeEntry(String id) => _authorized(
-    (client) =>
-        api.TimeEntriesApi(client).deleteTimeEntry(id).timeout(_requestTimeout),
+    (client) => _unlessGone(
+      api.TimeEntriesApi(client).deleteTimeEntry(id).timeout(_requestTimeout),
+    ),
   );
 
   @override
@@ -530,7 +558,9 @@ class LuqaApiClient implements LuqaApi {
 
   @override
   Future<void> deleteGymSession(String id) => _authorized(
-    (client) => api.GymApi(client).deleteGymSession(id).timeout(_requestTimeout),
+    (client) => _unlessGone(
+      api.GymApi(client).deleteGymSession(id).timeout(_requestTimeout),
+    ),
   );
 
   @override
@@ -548,11 +578,16 @@ class LuqaApiClient implements LuqaApi {
   @override
   Future<api.DeleteGymExerciseResponse> deleteGymExercise(String id) =>
       _authorized((client) async {
-        final response = await api.GymApi(
-          client,
-        ).deleteGymExercise(id).timeout(_requestTimeout);
-        if (response == null) throw api.ApiException(500, 'Empty response');
-        return response;
+        try {
+          final response = await api.GymApi(
+            client,
+          ).deleteGymExercise(id).timeout(_requestTimeout);
+          if (response == null) throw api.ApiException(500, 'Empty response');
+          return response;
+        } on api.ApiException catch (error) {
+          if (!_isGone(error)) rethrow;
+          return api.DeleteGymExerciseResponse(deleted: true, archived: false);
+        }
       });
 
   @override
@@ -756,16 +791,14 @@ class LuqaApiClient implements LuqaApi {
       });
 
   @override
-  Future<api.Person> updatePerson(
-    String id,
-    api.UpdatePersonRequest request,
-  ) => _authorized((client) async {
-    final response = await api.MoneyApi(
-      client,
-    ).updatePerson(id, request).timeout(_requestTimeout);
-    if (response == null) throw api.ApiException(500, 'Empty response');
-    return response.person;
-  });
+  Future<api.Person> updatePerson(String id, api.UpdatePersonRequest request) =>
+      _authorized((client) async {
+        final response = await api.MoneyApi(
+          client,
+        ).updatePerson(id, request).timeout(_requestTimeout);
+        if (response == null) throw api.ApiException(500, 'Empty response');
+        return response.person;
+      });
 
   @override
   Future<void> deletePerson(String id) => _authorized(
@@ -902,35 +935,81 @@ class LuqaApiClient implements LuqaApi {
         api.MoneyApi(client).deleteSettlement(id).timeout(_requestTimeout),
   );
 
+  /// Completes a delete whose row the server no longer has.
+  ///
+  /// That is what a delete asks for. It is also what every retry after a lost
+  /// response looks like, and reporting it as a failure tells the user their
+  /// change could not be saved when it was saved the first time.
+  static Future<void> _unlessGone(Future<void> delete) async {
+    try {
+      await delete;
+    } on api.ApiException catch (error) {
+      if (!_isGone(error)) rethrow;
+    }
+  }
+
+  /// Only the API's own answer counts. A platform's "no such route" is a 404 as
+  /// well, and says nothing about the row.
+  static bool _isGone(api.ApiException error) =>
+      error.code == 404 &&
+      error.innerException == null &&
+      (error.message?.contains('"not_found"') ?? false);
+
   Future<T> _authorized<T>(
     Future<T> Function(api.ApiClient client) request,
   ) async {
     await _ensureFreshAccess();
+    final session = _session;
+    if (session == null) throw const SessionExpiredException();
+
+    // The user can sign out, and another can sign in, while this is on the
+    // wire. What it asked for is then nobody's business here any more, and
+    // repeating it would do so in the other person's name.
+    void checkOwner() {
+      if (_session?.user.id != session.user.id) {
+        throw const SessionExpiredException();
+      }
+    }
+
     try {
-      return await request(_authenticatedClient);
+      final result = await request(_authenticatedClient);
+      checkOwner();
+      return result;
     } on api.ApiException catch (error) {
       if (error.code != 401) rethrow;
-      await _refreshSession();
-      return request(_authenticatedClient);
+      checkOwner();
+      // Requests sent side by side are refused side by side. If one of them has
+      // already fetched a new token, refreshing again would only retire the
+      // token its retry is using.
+      if (identical(_session, session)) await _refreshSession();
+      checkOwner();
+      final result = await request(_authenticatedClient);
+      checkOwner();
+      return result;
     }
   }
 
   Future<void> _ensureFreshAccess() async {
     final session = await restoreSession();
     if (session == null) throw const SessionExpiredException();
+    if (_clockIsWrong) return;
     if (session.accessExpiresAt.isAfter(_now().add(_refreshLeeway))) return;
     await _refreshSession();
   }
 
   Future<StoredMobileSession> _refreshSession() {
     final existing = _refreshing;
-    if (existing != null) return existing;
+    // Whoever is waiting stops after an ordinary timeout; the refresh itself
+    // carries on, and a later request joins it instead of offering the server
+    // a token it may already have retired.
+    if (existing != null) return existing.timeout(_requestTimeout);
 
-    final future = _performRefresh();
-    _refreshing = future;
-    return future.whenComplete(() {
+    late final Future<StoredMobileSession> future;
+    future = _performRefresh().whenComplete(() {
       if (identical(_refreshing, future)) _refreshing = null;
     });
+    _refreshing = future;
+    return future.timeout(_requestTimeout);
   }
 
   Future<StoredMobileSession> _performRefresh() async {
@@ -938,40 +1017,63 @@ class LuqaApiClient implements LuqaApi {
     if (session == null || session.refreshIsExpired(_now())) {
       return _expireSession();
     }
+    final epoch = _epoch;
     try {
       final response = await api.AuthenticationApi(_unauthenticatedClient)
           .refreshMobileSession(
             api.RefreshSessionRequest(refreshToken: session.refreshToken),
           )
-          .timeout(_requestTimeout);
+          .timeout(_refreshPatience);
+      if (epoch != _epoch) throw const SessionExpiredException();
       if (response == null) {
         throw api.ApiException(500, 'Empty response');
       }
       final stored = StoredMobileSession.fromCredentials(response);
-      await credentialStore.writeSession(stored);
+      // In memory first: the old token is already dead, so if the keystore
+      // fails this copy is what keeps the user signed in.
       _session = stored;
+      _checkClock(stored);
+      try {
+        await credentialStore.writeSession(stored);
+      } on Object {
+        // The next refresh writes again. Until then only a restart loses it.
+      }
+      if (epoch != _epoch) {
+        // Signed out while that was being written, so it may have landed on top
+        // of what the sign-out, or the next sign-in, left there.
+        final current = _session;
+        await (current == null
+            ? credentialStore.clearSession()
+            : credentialStore.writeSession(current));
+        throw const SessionExpiredException();
+      }
       return stored;
     } on api.ApiException catch (error) {
-      // Any genuine refusal of the refresh token leaves the session unusable,
-      // not just a 401: propagating it would strand every screen with no way
-      // back, while expiring sends the user to sign-in, which actually fixes
-      // it.
+      if (epoch != _epoch) throw const SessionExpiredException();
+      // A genuine refusal of the refresh token leaves the session unusable,
+      // whether it was called invalid (401) or malformed (400): propagating it
+      // would strand every screen with no way back, while expiring sends the
+      // user to sign-in, which actually fixes it.
       //
       // Transport failures must not take that path. The generated client
       // reports them as a synthetic 400 carrying the real cause, so without
       // the inner-exception check a tunnel or a dropped port forward would
       // silently sign the user out. Server faults are not our credential's
-      // fault either.
-      if (error.innerException != null || error.code >= 500) rethrow;
+      // fault either, and neither is a rate limit, a firewall or a missing
+      // deployment: none of those has looked at the token.
+      final refused = error.code == 400 || error.code == 401;
+      if (error.innerException != null || !refused) rethrow;
       return _expireSession();
     }
   }
 
   Future<Never> _expireSession() async {
-    _session = null;
-    _restored = true;
-    await credentialStore.clearSession();
-    await onSessionExpired?.call();
+    _startEpoch(null);
+    try {
+      await credentialStore.clearSession();
+    } finally {
+      await onSessionExpired?.call();
+    }
     throw const SessionExpiredException();
   }
 }

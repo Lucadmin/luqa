@@ -29,8 +29,17 @@ int dayNumber(DateTime value) =>
     Duration.millisecondsPerDay;
 
 /// Minutes since local midnight, fractional so the now-line moves smoothly.
+///
+/// Read off the clock rather than timed from midnight: the day the clocks
+/// change on is 23 or 25 hours long, and the grid is always 24.
 double minutesSinceMidnight(DateTime value) =>
-    value.difference(startOfDay(value)).inSeconds / 60;
+    value.hour * 60 + value.minute + value.second / 60;
+
+/// Where [value] sits on [day]'s grid: below zero on an earlier day, past
+/// [minutesPerDay] on a later one.
+double minutesOnDay(DateTime value, DateTime day) =>
+    (dayNumber(value) - dayNumber(day)) * minutesPerDay +
+    minutesSinceMidnight(value);
 
 /// Minutes-since-midnight on `day` back to an absolute instant. Built from
 /// calendar fields rather than by adding a Duration, so a DST boundary shifts
@@ -40,7 +49,7 @@ DateTime minutesToDate(DateTime day, num minutes) =>
 
 /// Midnight of the logical day an instant belongs to.
 DateTime startOfLogicalDay(DateTime value, [int startHour = dayStartHour]) =>
-    startOfDay(value.subtract(Duration(hours: startHour)));
+    value.hour < startHour ? addDays(value, -1) : startOfDay(value);
 
 int snap(num minutes, [int step = snapMinutes]) =>
     (minutes / step).round() * step;
@@ -124,9 +133,9 @@ class _Raw {
 List<_Raw> _toRaw(List<TimeEntry> entries, DateTime dayStart, DateTime now) {
   final raw = <_Raw>[];
   for (final entry in entries) {
-    final rawStart = entry.start.difference(dayStart).inSeconds / 60;
+    final rawStart = minutesOnDay(entry.start, dayStart);
     final running = entry.isRunning;
-    final rawEnd = entry.endOrNow(now).difference(dayStart).inSeconds / 60;
+    final rawEnd = minutesOnDay(entry.endOrNow(now), dayStart);
     final startMin = rawStart.clamp(0, minutesPerDay).toDouble();
     final endMin = math.max(
       startMin + 1,
@@ -149,6 +158,36 @@ List<_Raw> _toRaw(List<TimeEntry> entries, DateTime dayStart, DateTime now) {
     return byStart != 0 ? byStart : left.endMin.compareTo(right.endMin);
   });
   return raw;
+}
+
+/// The stretch "I forgot to track that" almost always means: from the end of
+/// the last thing logged up to now, or the last half hour when that is not a
+/// usable answer.
+({DateTime start, DateTime end}) unloggedStretch(
+  List<TimeEntry> entries,
+  DateTime now,
+) {
+  final end = minutesToDate(now, snap(minutesSinceMidnight(now)));
+
+  DateTime? lastEnd;
+  for (final entry in entries) {
+    final entryEnd = entry.end;
+    // Anything that has started counts, even if it ran on past the rounded
+    // "now": skipping it would reach back to the block before and cover it.
+    if (entryEnd == null || !entry.start.isBefore(end)) continue;
+    if (lastEnd == null || entryEnd.isAfter(lastEnd)) lastEnd = entryEnd;
+  }
+
+  final since = lastEnd == null ? null : end.difference(lastEnd);
+  // A gap of half a day is not something anyone means to log in one block.
+  final plausible =
+      since != null &&
+      since > Duration.zero &&
+      since <= const Duration(hours: 4);
+  return (
+    start: plausible ? lastEnd! : end.subtract(const Duration(minutes: 30)),
+    end: end,
+  );
 }
 
 /// Place a day's entries, splitting anything that overlaps into side-by-side
@@ -211,8 +250,8 @@ List<LaidOutEntry> layOutEntries(
 List<LaidOutSleep> layOutSleep(List<SleepEntry> sessions, DateTime dayStart) {
   final result = <LaidOutSleep>[];
   for (final entry in sessions) {
-    final rawStart = entry.start.difference(dayStart).inSeconds / 60;
-    final rawEnd = entry.end.difference(dayStart).inSeconds / 60;
+    final rawStart = minutesOnDay(entry.start, dayStart);
+    final rawEnd = minutesOnDay(entry.end, dayStart);
     final startMin = rawStart.clamp(0, minutesPerDay).toDouble();
     final endMin = rawEnd.clamp(0, minutesPerDay).toDouble();
     if (endMin <= startMin) continue;
@@ -251,10 +290,7 @@ List<TimelineGap> computeGaps(
   if (spans.isEmpty) return const [];
 
   final nowMin = isToday
-      ? math.min(
-          now.difference(dayStart).inSeconds / 60,
-          minutesPerDay.toDouble(),
-        )
+      ? math.min(minutesOnDay(now, dayStart), minutesPerDay.toDouble())
       : null;
 
   // Merge everything covered, then read the holes off the merged spans.

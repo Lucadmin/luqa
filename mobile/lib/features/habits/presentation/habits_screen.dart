@@ -3,16 +3,17 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:luqa/design_system/discarded_writes_notice.dart';
+import 'package:luqa/design_system/luqa_segments.dart';
 import 'package:luqa/design_system/luqa_sync_status.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/habits/application/habits_controller.dart';
 import 'package:luqa/features/habits/domain/habit.dart';
+import 'package:luqa/features/habits/domain/habit_day.dart';
 import 'package:luqa/features/habits/domain/habit_schedule.dart';
 import 'package:luqa/features/habits/presentation/habit_editor_sheet.dart';
 import 'package:luqa/features/habits/presentation/widgets/habit_insights.dart';
 import 'package:luqa/features/habits/presentation/widgets/habit_row.dart';
 import 'package:luqa/features/habits/presentation/widgets/habit_week_strip.dart';
-import 'package:luqa/features/today/application/timeline_controller.dart';
 import 'package:luqa/features/today/presentation/today_formatters.dart';
 
 /// Everything about habits that does not belong on Today.
@@ -32,9 +33,6 @@ enum _Tab { day, insights }
 class _HabitsScreenState extends ConsumerState<HabitsScreen> {
   _Tab _tab = _Tab.day;
 
-  late DateTime _now = ref.read(currentTimeProvider);
-  Timer? _clock;
-
   @override
   void initState() {
     super.initState();
@@ -46,17 +44,6 @@ class _HabitsScreenState extends ConsumerState<HabitsScreen> {
       final state = ref.read(habitsControllerProvider);
       unawaited(_controller.selectDate(state.todayDate));
     });
-    // One clock for the screen, so every running ring advances together
-    // instead of each keeping its own.
-    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => _now = DateTime.now());
-    });
-  }
-
-  @override
-  void dispose() {
-    _clock?.cancel();
-    super.dispose();
   }
 
   HabitsController get _controller =>
@@ -73,7 +60,6 @@ class _HabitsScreenState extends ConsumerState<HabitsScreen> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(habitsControllerProvider);
-    final theme = Theme.of(context);
     final todayKey = state.todayDate;
     final hasSyncStatus =
         state.pendingWrites > 0 || state.isOffline || state.isRefreshing;
@@ -119,13 +105,23 @@ class _HabitsScreenState extends ConsumerState<HabitsScreen> {
             ),
 
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              LuqaSpacing.sm,
-              0,
-              LuqaSpacing.sm,
-              LuqaSpacing.sm,
+            padding: const EdgeInsets.symmetric(horizontal: LuqaSpacing.lg),
+            child: LuqaSegments<_Tab>(
+              segments: const [
+                LuqaSegment(value: _Tab.day, label: 'Day'),
+                LuqaSegment(value: _Tab.insights, label: 'History'),
+              ],
+              selected: _tab,
+              onChanged: (tab) => setState(() => _tab = tab),
             ),
-            child: HabitWeekStrip(
+          ),
+          const SizedBox(height: LuqaSpacing.xs),
+
+          // Only the day view has a day to choose; the look-back is always
+          // counted from today.
+          if (_tab == _Tab.day)
+            HabitWeekStrip(
+              label: _dayLabel(state.selectedDate, todayKey),
               selectedDate: state.selectedDate,
               todayDate: todayKey,
               habits: state.habits,
@@ -136,51 +132,27 @@ class _HabitsScreenState extends ConsumerState<HabitsScreen> {
                 addDaysToKey(state.selectedDate, days),
               ),
             ),
-          ),
-
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: LuqaSpacing.lg),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _dayLabel(state.selectedDate, todayKey),
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-                _TabToggle(
-                  selected: _tab,
-                  onChanged: (tab) => setState(() => _tab = tab),
-                ),
-              ],
-            ),
-          ),
           const SizedBox(height: LuqaSpacing.sm),
 
           Expanded(
             child: RefreshIndicator(
               onRefresh: _controller.refresh,
               child: switch (_tab) {
-                _Tab.insights => state.isEmpty
-                    ? const _Empty(
-                        icon: Icons.insights_rounded,
-                        title: 'Nothing to look back on yet',
-                        message:
-                            'Add a habit and this fills in as the days go by.',
-                      )
-                    : HabitInsights(
-                        habits: state.habits,
-                        facts: state.facts,
-                        todayDate: todayKey,
-                        weekStartsOn: state.weekStartsOn,
-                      ),
-                _Tab.day => _DayList(
-                  now: _now,
-                  onEdit: _edit,
-                  onCreate: _create,
-                ),
+                _Tab.insights =>
+                  state.isEmpty
+                      ? const _Empty(
+                          icon: Icons.insights_rounded,
+                          title: 'Nothing to look back on yet',
+                          message:
+                              'Add a habit and this fills in as the days go by.',
+                        )
+                      : HabitInsights(
+                          habits: state.habits,
+                          facts: state.facts,
+                          todayDate: todayKey,
+                          weekStartsOn: state.weekStartsOn,
+                        ),
+                _Tab.day => _DayList(onEdit: _edit, onCreate: _create),
               },
             ),
           ),
@@ -200,21 +172,67 @@ class _HabitsScreenState extends ConsumerState<HabitsScreen> {
   }
 }
 
-class _DayList extends ConsumerWidget {
-  const _DayList({
-    required this.now,
-    required this.onEdit,
-    required this.onCreate,
-  });
+/// The day's habits, open ones first.
+class _DayList extends ConsumerStatefulWidget {
+  const _DayList({required this.onEdit, required this.onCreate});
 
-  final DateTime now;
   final ValueChanged<Habit> onEdit;
   final VoidCallback onCreate;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_DayList> createState() => _DayListState();
+}
+
+class _DayListState extends ConsumerState<_DayList> {
+  /// The order settled on for [_orderDate].
+  ///
+  /// Settled once per visit and per day, not on every tick: a row that moved
+  /// the moment it was done would put a different habit under the thumb.
+  List<String> _order = const [];
+  String? _orderDate;
+
+  Timer? _ticker;
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  /// A clock only while something on screen is counting.
+  void _ticking(bool running) {
+    if (running == (_ticker != null)) return;
+    if (!running) {
+      _ticker?.cancel();
+      _ticker = null;
+      return;
+    }
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  List<HabitDay> _ordered(String date, List<HabitDay> day) {
+    final byId = {for (final entry in day) entry.id: entry};
+    if (date != _orderDate ||
+        _order.length != byId.length ||
+        !_order.every(byId.containsKey)) {
+      _orderDate = date;
+      _order = [
+        for (final entry in day)
+          if (!entry.done) entry.id,
+        for (final entry in day)
+          if (entry.done) entry.id,
+      ];
+    }
+    return [for (final id in _order) byId[id]!];
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final state = ref.watch(habitsControllerProvider);
-    final controller = ref.read(habitsControllerProvider.notifier);
+    final carried = state.carriedTimers;
+    _ticking(carried.isNotEmpty || state.day.any((entry) => entry.isRunning));
 
     if (state.isLoading && state.habits.isEmpty) {
       return const _DayListSkeleton();
@@ -225,10 +243,10 @@ class _DayList extends ConsumerWidget {
         title: 'No habits yet',
         message: 'Something to do, a number to reach, or time to put in.',
         actionLabel: 'New habit',
-        onAction: onCreate,
+        onAction: widget.onCreate,
       );
     }
-    if (state.day.isEmpty) {
+    if (state.day.isEmpty && carried.isEmpty) {
       return const _Empty(
         icon: Icons.event_available_rounded,
         title: 'Nothing due',
@@ -236,92 +254,58 @@ class _DayList extends ConsumerWidget {
       );
     }
 
-    return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(
-        LuqaSpacing.lg,
-        LuqaSpacing.xs,
-        LuqaSpacing.lg,
-        LuqaSpacing.section,
-      ),
-      itemCount: state.day.length,
-      separatorBuilder: (_, _) => const SizedBox(height: LuqaSpacing.sm),
-      itemBuilder: (context, index) {
-        final day = state.day[index];
-        return HabitRow(
+    final now = DateTime.now();
+    final rows = [
+      for (final timer in carried)
+        _row(
+          timer.day,
+          now,
+          timer.dateKey,
+          key: ValueKey('habit-row-carried-${timer.day.id}'),
+          note: daysBetweenKeys(timer.dateKey, state.todayDate) == 1
+              ? 'Since yesterday'
+              : 'Since ${shortDate(parseDateKey(timer.dateKey))}',
+        ),
+      for (final day in _ordered(state.selectedDate, state.day))
+        _row(
+          day,
+          now,
+          state.selectedDate,
           key: ValueKey('habit-row-${day.id}'),
-          day: day,
-          now: now,
-          onEdit: () => onEdit(day.habit),
-          onToggle: () =>
-              controller.toggle(day.id, dateKey: state.selectedDate),
-          onIncrement: () =>
-              controller.increment(day.id, dateKey: state.selectedDate),
-          onDecrement: () =>
-              controller.decrement(day.id, dateKey: state.selectedDate),
-          onStart: () =>
-              controller.startTimer(day.id, dateKey: state.selectedDate),
-          onStop: () =>
-              controller.stopTimer(day.id, dateKey: state.selectedDate),
-        );
-      },
+        ),
+    ];
+
+    return ListView.separated(
+      padding: const EdgeInsets.only(bottom: LuqaSpacing.section),
+      itemCount: rows.length,
+      separatorBuilder: (_, _) => const Divider(
+        height: 1,
+        indent: LuqaSpacing.lg + HabitRow.glyphSize + LuqaSpacing.md,
+        endIndent: LuqaSpacing.lg,
+      ),
+      itemBuilder: (context, index) => rows[index],
     );
   }
-}
 
-class _TabToggle extends StatelessWidget {
-  const _TabToggle({required this.selected, required this.onChanged});
-
-  final _Tab selected;
-  final ValueChanged<_Tab> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final palette = LuqaPalette.of(context);
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: palette.raised,
-        borderRadius: BorderRadius.circular(LuqaRadii.control),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final tab in _Tab.values)
-            Semantics(
-              button: true,
-              selected: tab == selected,
-              label: tab == _Tab.day ? 'Day' : 'Insights',
-              child: InkWell(
-                onTap: () => onChanged(tab),
-                borderRadius: BorderRadius.circular(LuqaRadii.compact),
-                child: Container(
-                  height: 32,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: LuqaSpacing.md,
-                  ),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: tab == selected
-                        ? palette.workingSurface
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(LuqaRadii.compact),
-                  ),
-                  child: ExcludeSemantics(
-                    child: Text(
-                      tab == _Tab.day ? 'Day' : 'Insights',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: tab == selected
-                            ? theme.colorScheme.onSurface
-                            : theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
+  Widget _row(
+    HabitDay day,
+    DateTime now,
+    String dateKey, {
+    required Key key,
+    String? note,
+  }) {
+    final controller = ref.read(habitsControllerProvider.notifier);
+    return HabitRow(
+      key: key,
+      day: day,
+      now: now,
+      note: note,
+      onEdit: () => widget.onEdit(day.habit),
+      onToggle: () => controller.toggle(day.id, dateKey: dateKey),
+      onIncrement: () => controller.increment(day.id, dateKey: dateKey),
+      onDecrement: () => controller.decrement(day.id, dateKey: dateKey),
+      onStart: () => controller.startTimer(day.id, dateKey: dateKey),
+      onStop: () => controller.stopTimer(day.id, dateKey: dateKey),
     );
   }
 }
@@ -356,7 +340,11 @@ class _Empty extends StatelessWidget {
       children: [
         Icon(icon, size: 28, color: theme.colorScheme.onSurfaceVariant),
         const SizedBox(height: LuqaSpacing.md),
-        Text(title, textAlign: TextAlign.center, style: theme.textTheme.titleLarge),
+        Text(
+          title,
+          textAlign: TextAlign.center,
+          style: theme.textTheme.titleLarge,
+        ),
         const SizedBox(height: LuqaSpacing.sm),
         Text(
           message,
@@ -388,23 +376,19 @@ class _DayListSkeleton extends StatelessWidget {
     final palette = LuqaPalette.of(context);
     return ExcludeSemantics(
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(
-          LuqaSpacing.lg,
-          LuqaSpacing.xs,
-          LuqaSpacing.lg,
-          LuqaSpacing.lg,
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: LuqaSpacing.lg),
         children: [
-          for (var index = 0; index < 4; index++) ...[
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: palette.raised,
-                borderRadius: BorderRadius.circular(LuqaRadii.surface),
+          for (var index = 0; index < 4; index++)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.md),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: palette.raised,
+                  borderRadius: BorderRadius.circular(LuqaRadii.control),
+                ),
+                child: const SizedBox(height: 40, width: double.infinity),
               ),
-              child: const SizedBox(height: 68, width: double.infinity),
             ),
-            const SizedBox(height: LuqaSpacing.sm),
-          ],
         ],
       ),
     );

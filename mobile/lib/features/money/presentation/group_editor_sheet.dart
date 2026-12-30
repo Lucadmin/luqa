@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:luqa/design_system/luqa_form_sheet.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/money/application/money_controller.dart';
 import 'package:luqa/features/money/data/money_repository.dart';
@@ -18,15 +20,9 @@ Future<void> showGroupEditorSheet(
   required MoneyOverview overview,
   PersonGroup? group,
 }) {
-  return showModalBottomSheet<void>(
-    context: context,
-    useRootNavigator: true,
-    useSafeArea: true,
-    isScrollControlled: true,
-    builder: (context) => Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: _GroupEditorSheet(overview: overview, group: group),
-    ),
+  return showLuqaFormSheet<void>(
+    context,
+    builder: (context) => _GroupEditorSheet(overview: overview, group: group),
   );
 }
 
@@ -44,12 +40,25 @@ class _GroupEditorSheetState extends ConsumerState<_GroupEditorSheet> {
   late final TextEditingController _name = TextEditingController(
     text: widget.group?.name ?? '',
   );
-  late int _colorValue = widget.group?.colorValue ?? identitySpectrum.first;
-  late String? _emoji = widget.group?.emoji ?? '👥';
+  late final int _initialColor =
+      widget.group?.colorValue ?? identitySpectrum.first;
+  late int _colorValue = _initialColor;
+  late final String _initialEmoji = widget.group?.emoji ?? '👥';
+  late String? _emoji = _initialEmoji;
   late Set<String> _memberIds = {...?widget.group?.memberIds};
   bool _saving = false;
+  String? _error;
 
   bool get _isEdit => widget.group != null;
+
+  bool get _dirty {
+    final members = {...?widget.group?.memberIds};
+    return _name.text != (widget.group?.name ?? '') ||
+        _colorValue != _initialColor ||
+        _emoji != _initialEmoji ||
+        _memberIds.length != members.length ||
+        !_memberIds.containsAll(members);
+  }
 
   @override
   void dispose() {
@@ -60,7 +69,10 @@ class _GroupEditorSheetState extends ConsumerState<_GroupEditorSheet> {
   Future<void> _save() async {
     final name = _name.text.trim();
     if (name.isEmpty || _saving) return;
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
 
     final controller = ref.read(moneyControllerProvider.notifier);
     final existing = widget.group;
@@ -87,7 +99,10 @@ class _GroupEditorSheetState extends ConsumerState<_GroupEditorSheet> {
     if (ok) {
       Navigator.of(context).pop();
     } else {
-      setState(() => _saving = false);
+      setState(() {
+        _saving = false;
+        _error = ref.read(moneyControllerProvider).error;
+      });
     }
   }
 
@@ -101,120 +116,92 @@ class _GroupEditorSheetState extends ConsumerState<_GroupEditorSheet> {
           balance.person,
     ];
 
-    return SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.9,
-        ),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(
-            LuqaSpacing.lg,
-            0,
-            LuqaSpacing.lg,
-            LuqaSpacing.lg,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  PersonAvatar(
-                    name: name.isEmpty ? '?' : name,
-                    colorValue: _colorValue,
-                    emoji: _emoji,
-                    size: 44,
-                  ),
-                  const SizedBox(width: LuqaSpacing.md),
-                  Expanded(
-                    child: Text(
-                      _isEdit ? 'Edit group' : 'New group',
-                      style: theme.textTheme.titleLarge,
+    final label = theme.textTheme.labelMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+
+    return LuqaFormSheet(
+      title: _isEdit ? 'Edit group' : 'New group',
+      actionLabel: _isEdit ? 'Save changes' : 'Create group',
+      onAction: name.isEmpty ? null : _save,
+      isDirty: _dirty,
+      isBusy: _saving,
+      error: _error,
+      child: AbsorbPointer(
+        absorbing: _saving,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                PersonAvatar(
+                  name: name.isEmpty ? '?' : name,
+                  colorValue: _colorValue,
+                  emoji: _emoji,
+                  size: 44,
+                ),
+                const SizedBox(width: LuqaSpacing.md),
+                Expanded(
+                  child: TextField(
+                    controller: _name,
+                    autofocus: !_isEdit,
+                    textCapitalization: TextCapitalization.words,
+                    inputFormatters: [LengthLimitingTextInputFormatter(60)],
+                    decoration: const InputDecoration(
+                      labelText: 'Name',
+                      hintText: 'The flat, Lisbon trip…',
                     ),
+                    onChanged: (_) => setState(() {}),
                   ),
-                ],
-              ),
-              const SizedBox(height: LuqaSpacing.lg),
-              TextField(
-                controller: _name,
-                autofocus: !_isEdit,
-                textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(
-                  labelText: 'Name',
-                  hintText: 'The flat, Lisbon trip…',
                 ),
-                onChanged: (_) => setState(() {}),
-              ),
-              const SizedBox(height: LuqaSpacing.xl),
+              ],
+            ),
+            const SizedBox(height: LuqaSpacing.xl),
+            Text('Colour', style: label),
+            const SizedBox(height: LuqaSpacing.sm),
+            IdentityColorPicker(
+              selected: _colorValue,
+              onChanged: (value) => setState(() => _colorValue = value),
+            ),
+            const SizedBox(height: LuqaSpacing.lg),
+            Text('Glyph', style: label),
+            const SizedBox(height: LuqaSpacing.sm),
+            IdentityEmojiPicker(
+              selected: _emoji,
+              onChanged: (value) => setState(() => _emoji = value),
+            ),
+            const SizedBox(height: LuqaSpacing.xl),
+            Text('Members', style: label),
+            const SizedBox(height: LuqaSpacing.sm),
+            if (people.isEmpty)
               Text(
-                'Colour',
-                style: theme.textTheme.labelMedium?.copyWith(
+                'Add people first, then group them.',
+                style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
-              ),
-              const SizedBox(height: LuqaSpacing.sm),
-              IdentityColorPicker(
-                selected: _colorValue,
-                onChanged: (value) => setState(() => _colorValue = value),
-              ),
-              const SizedBox(height: LuqaSpacing.lg),
-              Text(
-                'Glyph',
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: LuqaSpacing.sm),
-              IdentityEmojiPicker(
-                selected: _emoji,
-                onChanged: (value) => setState(() => _emoji = value),
-              ),
-              const SizedBox(height: LuqaSpacing.xl),
-              Text(
-                'Members',
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: LuqaSpacing.sm),
-              if (people.isEmpty)
-                Text(
-                  'Add people first, then group them.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+              )
+            else
+              for (final person in people)
+                CheckboxListTile(
+                  value: _memberIds.contains(person.id),
+                  onChanged: (checked) => setState(() {
+                    if (checked ?? false) {
+                      _memberIds = {..._memberIds, person.id};
+                    } else {
+                      _memberIds = {..._memberIds}..remove(person.id);
+                    }
+                  }),
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: Text(person.name),
+                  secondary: PersonAvatar(
+                    name: person.name,
+                    colorValue: person.colorValue,
+                    emoji: person.emoji,
+                    size: 32,
                   ),
-                )
-              else
-                for (final person in people)
-                  CheckboxListTile(
-                    value: _memberIds.contains(person.id),
-                    onChanged: (checked) => setState(() {
-                      if (checked ?? false) {
-                        _memberIds = {..._memberIds, person.id};
-                      } else {
-                        _memberIds = {..._memberIds}..remove(person.id);
-                      }
-                    }),
-                    contentPadding: EdgeInsets.zero,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    title: Text(person.name),
-                    secondary: PersonAvatar(
-                      name: person.name,
-                      colorValue: person.colorValue,
-                      emoji: person.emoji,
-                      size: 32,
-                    ),
-                  ),
-              const SizedBox(height: LuqaSpacing.xl),
-              SizedBox(
-                height: 52,
-                child: FilledButton(
-                  onPressed: name.isEmpty || _saving ? null : _save,
-                  child: Text(_isEdit ? 'Save changes' : 'Create group'),
                 ),
-              ),
-            ],
-          ),
+          ],
         ),
       ),
     );

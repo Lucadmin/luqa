@@ -33,7 +33,7 @@ class RemoteTodayRepository implements TodayRepository {
     // window's opening midnight arrives whole.
     final entries =
         (await client.listTimeEntries(
-            from.subtract(const Duration(days: 1)),
+            DateTime(from.year, from.month, from.day - 1),
             to,
           )).map(entryFromApi).toList(growable: false)
           ..sort((left, right) => left.start.compareTo(right.start));

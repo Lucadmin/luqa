@@ -20,13 +20,32 @@ final httpClientProvider = Provider<http.Client>((ref) {
   return client;
 });
 
+/// Counts the sessions the server has ended.
+///
+/// The API client cannot invalidate [authControllerProvider] itself: that
+/// provider depends on the client, which Riverpod refuses as a cycle. It says
+/// so here instead, and the controller is watching.
+final _expiredSessionsProvider = NotifierProvider<_ExpiredSessions, int>(
+  _ExpiredSessions.new,
+);
+
+class _ExpiredSessions extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void add() => state++;
+}
+
 final luqaApiProvider = Provider<LuqaApi>((ref) {
   return LuqaApiClient(
     baseUrl: AppConfig.apiBaseUrl,
     credentialStore: ref.watch(secureCredentialStoreProvider),
     httpClient: ref.watch(httpClientProvider),
     requireHttps: AppConfig.isProduction,
-    onSessionExpired: () async => ref.invalidate(authControllerProvider),
+    onSessionExpired: () async {
+      // A client outlives its scope for as long as a request is on the wire.
+      if (ref.mounted) ref.read(_expiredSessionsProvider.notifier).add();
+    },
   );
 });
 
@@ -40,6 +59,7 @@ class AuthController extends AsyncNotifier<AuthState> {
   @override
   Future<AuthState> build() async {
     _api = ref.watch(luqaApiProvider);
+    ref.watch(_expiredSessionsProvider);
     try {
       final session = await _api.restoreSession();
       return session == null
@@ -66,7 +86,12 @@ class AuthController extends AsyncNotifier<AuthState> {
 
   Future<void> signOut() async {
     state = const AsyncLoading<AuthState>();
-    await _api.signOut();
+    try {
+      await _api.signOut();
+    } on Object {
+      // A keystore that will not let go of the session is no reason to keep
+      // the user in it. The API client has already stopped using it.
+    }
     state = const AsyncData(AuthState.signedOut());
   }
 

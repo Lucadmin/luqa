@@ -324,10 +324,12 @@ spacing and dividers instead of a card per row.
 
 - The timeline is the primary working surface because most time is logged and
   corrected retrospectively.
-- `Log time` is the default primary action; `Start timer` is a smaller secondary
-  action beside it.
-- A running timer uses one compact persistent row with category, description,
-  elapsed time, and Stop. It never displaces the timeline with a dashboard-sized
+- Capture lives at the thumb: one dock directly above the navigation bar.
+  `Log time` is its default primary action; `Start timer` is a smaller secondary
+  action beside it. Nothing but the date, the day's totals and the habit rings
+  sits above the timeline.
+- A running timer takes over the dock as one compact row with category,
+  description, elapsed time, and Stop. It never displaces the timeline with a dashboard-sized
   timer card.
 - Timeline entries expose category and description as distinct information when
   both exist, using identity color as support rather than as the only label.
@@ -373,7 +375,9 @@ refused it, the queue gave up, and the user's work is gone.
 ### Money hierarchy
 
 - The money tab has one focal object: the net position, at display size, above
-  a divided rule showing what is out in each direction to scale. There is no
+  a divided rule showing what is out in each direction to scale. The rule
+  appears only when both directions are open; with one, it would repeat the
+  number. There is no
   chart, because there is no series — only two numbers and the ratio between
   them.
 - `Add expense` is the single filled action. Group and person chips beneath it
@@ -410,6 +414,8 @@ refused it, the queue gave up, and the user's work is gone.
 - **iOS:** preserve system back swipe and platform-safe tab/sheet behavior.
 - **Active state:** purple icon/marker plus label weight; inactive destinations
   are monochrome and readable.
+- **Choosing one of a few:** `LuqaSegments` is the only segmented control. It
+  wraps into rows at large text instead of cutting a label.
 - **Habits:** today's actions remain in a slim strip on Today. The strip opens a
   dedicated planning and history route, avoiding a sixth compact destination.
 - **Account entry point:** one avatar target in the top-right header opens
@@ -421,7 +427,9 @@ refused it, the queue gave up, and the user's work is gone.
 Expense entry, gym logging, habit editing, and weekly review use focused sheets
 or full-height tasks rather than tiny centered modals. The sheet uses 12–16 px
 top corners, a clear title, one obvious completion action, keyboard-safe insets,
-and interruption-safe drafts where data entry is substantial.
+and interruption-safe drafts where data entry is substantial. Editors share
+`LuqaFormSheet`: the action stays pinned above the keyboard, a failed save is
+explained inside the sheet, and leaving with something typed asks first.
 
 ### Data Identity
 

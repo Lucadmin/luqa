@@ -22,6 +22,9 @@ class GymSet {
   final double? weight;
   final int? reps;
   final String? note;
+
+  /// Something was lifted, rather than a row being left open for it.
+  bool get isPerformed => weight != null || reps != null;
 }
 
 class GymSessionExercise {
@@ -80,8 +83,7 @@ class GymSession {
 
   /// Untouched for longer than a workout plausibly lasts, so whatever happened
   /// to it, it is not still happening.
-  bool idleAt(DateTime now) =>
-      now.difference(updatedAt) >= kWorkoutIdleTimeout;
+  bool idleAt(DateTime now) => now.difference(updatedAt) >= kWorkoutIdleTimeout;
 
   /// The workout the Gym tab offers to continue. Deliberately not a question
   /// about today's date: a session started at 23:50 is still the one being
@@ -91,10 +93,7 @@ class GymSession {
   int get completedSetCount => exercises.fold(
     0,
     (sum, exercise) =>
-        sum +
-        exercise.sets
-            .where((set) => set.weight != null || set.reps != null)
-            .length,
+        sum + exercise.sets.where((set) => set.isPerformed).length,
   );
 
   GymSession copyWith({
@@ -109,7 +108,9 @@ class GymSession {
     exercises: exercises ?? this.exercises,
     createdAt: createdAt,
     updatedAt: updatedAt ?? this.updatedAt,
-    endedAt: identical(endedAt, _unsetEnd) ? this.endedAt : endedAt as DateTime?,
+    endedAt: identical(endedAt, _unsetEnd)
+        ? this.endedAt
+        : endedAt as DateTime?,
   );
 }
 
@@ -251,7 +252,14 @@ class GymExerciseHistory {
   final double? bestEver;
   final double? heaviest;
 
-  GymExercisePoint? get lastPoint => points.isEmpty ? null : points.last;
+  /// The last time it was actually done. An exercise put on a workout and
+  /// then skipped leaves an entry too, and "last time" is not that.
+  GymExercisePoint? get lastPoint {
+    for (final point in points.reversed) {
+      if (point.sets.any((set) => set.isPerformed)) return point;
+    }
+    return null;
+  }
 }
 
 /// What came back from editing an exercise.

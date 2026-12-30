@@ -31,7 +31,8 @@ String formatMoney(
 }) {
   final whole = cents % 100 == 0;
   final digits = compact && whole ? 0 : 2;
-  final text = '${currencySymbol(currency)}${_groupedAmount(cents.abs(), digits)}';
+  final text =
+      '${currencySymbol(currency)}${_groupedAmount(cents.abs(), digits)}';
   // A true minus sign rather than a hyphen: at display size the difference is
   // the difference between a number and a hyphenated word.
   if (cents < 0) return '−$text';
@@ -90,8 +91,11 @@ int? parseAmountToCents(String input) {
 String moneyDayLabel(BuildContext context, String dateKey, DateTime now) {
   final date = DateTime.tryParse(dateKey);
   if (date == null) return dateKey;
-  final today = DateTime(now.year, now.month, now.day);
-  final day = DateTime(date.year, date.month, date.day);
+  // Counted in UTC, where every day has twenty-four hours. Between two local
+  // midnights the clocks can go forward, and yesterday would be 23 hours ago:
+  // still "Today".
+  final today = DateTime.utc(now.year, now.month, now.day);
+  final day = DateTime.utc(date.year, date.month, date.day);
   final difference = today.difference(day).inDays;
   if (difference == 0) return 'Today';
   if (difference == 1) return 'Yesterday';

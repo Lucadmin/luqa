@@ -38,6 +38,44 @@ class EntryPatch {
     this.personIds,
   });
 
+  /// What turns [original] into the block described by the rest.
+  ///
+  /// A form holds every field, but only the ones it changed are its to write.
+  /// Sending the others back as they were when it opened would undo whatever
+  /// another device did to them since — people tagged in the browser, most of
+  /// all, because nobody would see them go.
+  factory EntryPatch.changing(
+    TimeEntry original, {
+    required String description,
+    required String? categoryId,
+    required DateTime start,
+    required DateTime end,
+    required List<String> personIds,
+  }) {
+    final before = original.personIds.toSet();
+    final retagged =
+        before.length != personIds.toSet().length ||
+        !before.containsAll(personIds);
+    final recategorised = categoryId != original.categoryId;
+    final moved = !start.isAtSameMomentAs(original.start);
+    final resized =
+        original.end == null || !end.isAtSameMomentAs(original.end!);
+    // Tags live beside the block on the server, so a patch of nothing else may
+    // leave its change date alone and never reach another device. The
+    // description goes along to make it a change to the block itself.
+    final onlyRetagged = retagged && !recategorised && !moved && !resized;
+    return EntryPatch(
+      description: description != original.description || onlyRetagged
+          ? description
+          : null,
+      categoryId: recategorised ? categoryId : null,
+      clearCategory: recategorised && categoryId == null,
+      start: moved ? start : null,
+      end: resized ? end : null,
+      personIds: retagged ? personIds : null,
+    );
+  }
+
   final String? description;
   final String? categoryId;
   final bool clearCategory;

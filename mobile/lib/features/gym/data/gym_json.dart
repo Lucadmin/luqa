@@ -95,7 +95,12 @@ GymSessionWrite gymWriteFromJson(Map<String, Object?> value) => GymSessionWrite(
   exercises: [
     for (final item in value['exercises']! as List<Object?>)
       GymExerciseWrite(
-        exerciseId: (item! as Map<String, Object?>)['exerciseId'] as String?,
+        // Builds that filed an unresolved exercise under a blank id queued it
+        // that way too, and the server refuses the whole workout over it.
+        exerciseId: switch ((item! as Map<String, Object?>)['exerciseId']) {
+          final String id when id.isNotEmpty => id,
+          _ => null,
+        },
         name: (item as Map<String, Object?>)['name']! as String,
         notes: item['notes']! as String,
         sets: [

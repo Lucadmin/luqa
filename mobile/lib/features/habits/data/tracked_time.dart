@@ -13,11 +13,14 @@ import 'package:luqa/features/today/domain/time_entry.dart';
 ///
 /// A running block is not counted here. Its elapsed time grows every second,
 /// and folding it into a total would freeze it at the moment of the call; it
-/// comes back separately so a screen can add the seconds as they pass.
-({Map<String, int> seconds, Map<String, DateTime> running}) trackedByCategory(
-  Iterable<TimeEntry> entries, {
-  required int dayStartHour,
-}) {
+/// comes back separately so a screen can add the seconds as they pass, along
+/// with the logical day it was started on — the only day it counts toward.
+({
+  Map<String, int> seconds,
+  Map<String, DateTime> running,
+  Map<String, String> runningDays,
+})
+trackedByCategory(Iterable<TimeEntry> entries, {required int dayStartHour}) {
   final seconds = <String, int>{};
   final running = <String, DateTime>{};
 
@@ -45,7 +48,14 @@ import 'package:luqa/features/today/domain/time_entry.dart';
     seconds[key] = (seconds[key] ?? 0) + (elapsed < 0 ? 0 : elapsed);
   }
 
-  return (seconds: seconds, running: running);
+  return (
+    seconds: seconds,
+    running: running,
+    runningDays: {
+      for (final MapEntry(:key, :value) in running.entries)
+        key: logicalDateKey(value, dayStartHour),
+    },
+  );
 }
 
 /// Everything a day's habits resolve from, assembled from the rows this device
@@ -60,5 +70,6 @@ HabitDayFacts habitDayFacts({
     logs: {for (final log in logs) '${log.habitId}|${log.date}': log},
     trackedSeconds: tracked.seconds,
     runningCategories: tracked.running,
+    runningDays: tracked.runningDays,
   );
 }

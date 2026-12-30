@@ -67,7 +67,10 @@ class LocalFirstMoneyRepository implements MoneyRepository {
   @override
   Future<PersonLedger> loadLedger(String personId) async {
     await queue.ready;
-    final ledger = await store.ledger(personId, await store.currency);
+    final ledger = await store.ledger(
+      await _currentPerson(personId),
+      await store.currency,
+    );
     if (ledger == null) {
       throw StateError('No person $personId on this device');
     }
@@ -100,6 +103,29 @@ class LocalFirstMoneyRepository implements MoneyRepository {
     unawaited(queue.sync());
   }
 
+  /// The id a person or a group goes by now. A screen may be holding one the
+  /// server has since replaced with its own, having matched the name — which
+  /// is the ordinary case for somebody added in the composer a moment before
+  /// the bill they are on is saved.
+  Future<String> _currentPerson(String id) async =>
+      (await store.resolve('person', id))!;
+
+  Future<String> _currentGroup(String id) async =>
+      (await store.resolve('money_group', id))!;
+
+  Future<ExpenseWrite> _currentBill(ExpenseWrite write) async {
+    final current = <String, String>{};
+    for (final id in {
+      for (final participant in write.participants) participant.personId,
+      ?write.paidByPersonId,
+    }) {
+      current[id] = await _currentPerson(id);
+    }
+    return write
+        .withPeople((id) => current[id]!)
+        .copyWith(groupId: await store.resolve('money_group', write.groupId));
+  }
+
   @override
   Future<Expense> createExpense({
     String? id,
@@ -109,7 +135,7 @@ class LocalFirstMoneyRepository implements MoneyRepository {
     final now = _now();
     final mutation = CreateExpense(
       expenseId: id ?? _mintId(),
-      write: write,
+      write: await _currentBill(write),
       createdAt: now,
       queuedAt: now,
     );
@@ -122,11 +148,13 @@ class LocalFirstMoneyRepository implements MoneyRepository {
     await queue.ready;
     // The bill as it will be, computed here — the same arithmetic the server
     // will do, so the row on screen is the row that lands.
+    final current = await _currentBill(write);
     final previous =
-        await store.expenseById(id) ?? write.resolve(id: id, createdAt: _now());
+        await store.expenseById(id) ??
+        current.resolve(id: id, createdAt: _now());
     final mutation = UpdateExpense(
       expenseId: id,
-      write: write,
+      write: current,
       previous: previous,
       queuedAt: _now(),
     );
@@ -204,8 +232,9 @@ class LocalFirstMoneyRepository implements MoneyRepository {
     bool? archived,
   }) async {
     await queue.ready;
+    final personId = await _currentPerson(id);
     final mutation = UpdatePerson(
-      personId: id,
+      personId: personId,
       name: name,
       colorValue: colorValue,
       emoji: emoji,
@@ -219,12 +248,12 @@ class LocalFirstMoneyRepository implements MoneyRepository {
 
     Person? existing;
     for (final person in await store.people()) {
-      if (person.id == id) existing = person;
+      if (person.id == personId) existing = person;
     }
     final updated = mutation.applyTo(
       existing ??
           Person(
-            id: id,
+            id: personId,
             name: name ?? '',
             colorValue: colorValue ?? fallbackColor,
             emoji: emoji,
@@ -241,11 +270,15 @@ class LocalFirstMoneyRepository implements MoneyRepository {
   @override
   Future<void> deletePerson(String id) async {
     await queue.ready;
+    final personId = await _currentPerson(id);
     await _write(
-      DeletePerson(personId: id, queuedAt: _now()),
-      () => store.remove('person', id),
+      DeletePerson(personId: personId, queuedAt: _now()),
+      () => store.remove('person', personId),
     );
   }
+
+  Future<List<String>> _currentMembers(List<String> ids) async =>
+      {for (final id in ids) await _currentPerson(id)}.toList(growable: false);
 
   @override
   Future<PersonGroup> createGroup({
@@ -264,7 +297,7 @@ class LocalFirstMoneyRepository implements MoneyRepository {
       emoji: write.emoji,
       order: (await store.groups()).length,
       archived: false,
-      memberIds: write.memberIds,
+      memberIds: await _currentMembers(write.memberIds),
     );
     await _write(
       CreateGroup(group: group, queuedAt: _now()),
@@ -284,25 +317,26 @@ class LocalFirstMoneyRepository implements MoneyRepository {
     bool? archived,
   }) async {
     await queue.ready;
+    final groupId = await _currentGroup(id);
     final mutation = UpdateGroup(
-      groupId: id,
+      groupId: groupId,
       name: name,
       colorValue: colorValue,
       emoji: emoji,
       clearEmoji: clearEmoji,
-      memberIds: memberIds,
+      memberIds: memberIds == null ? null : await _currentMembers(memberIds),
       archived: archived,
       queuedAt: _now(),
     );
 
     PersonGroup? existing;
     for (final group in await store.groups()) {
-      if (group.id == id) existing = group;
+      if (group.id == groupId) existing = group;
     }
     final updated = mutation.applyTo(
       existing ??
           PersonGroup(
-            id: id,
+            id: groupId,
             name: name ?? '',
             colorValue: colorValue ?? fallbackColor,
             emoji: emoji,
@@ -319,9 +353,10 @@ class LocalFirstMoneyRepository implements MoneyRepository {
   @override
   Future<void> deleteGroup(String id) async {
     await queue.ready;
+    final groupId = await _currentGroup(id);
     await _write(
-      DeleteGroup(groupId: id, queuedAt: _now()),
-      () => store.remove('money_group', id),
+      DeleteGroup(groupId: groupId, queuedAt: _now()),
+      () => store.remove('money_group', groupId),
     );
   }
 
@@ -333,9 +368,7 @@ class LocalFirstMoneyRepository implements MoneyRepository {
     await queue.ready;
     final settlement = Settlement(
       id: id ?? _mintId(),
-      // The sheet may be holding a person id the server has since replaced
-      // with its own, having matched the name.
-      personId: (await store.resolve('person', write.personId))!,
+      personId: await _currentPerson(write.personId),
       amountCents: write.amountCents,
       direction: write.direction,
       dateKey: write.dateKey,

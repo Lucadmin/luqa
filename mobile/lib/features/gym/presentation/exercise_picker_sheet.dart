@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/gym/domain/gym_models.dart';
+import 'package:luqa/features/gym/presentation/gym_formatters.dart';
 
 class ExerciseSelection {
   const ExerciseSelection({required this.exercise, required this.name});
@@ -16,6 +18,7 @@ Future<ExerciseSelection?> showExercisePickerSheet(
 }) {
   return showModalBottomSheet<ExerciseSelection>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     builder: (context) => FractionallySizedBox(
@@ -94,8 +97,23 @@ class _ExercisePickerSheetState extends State<_ExercisePickerSheet> {
     final query = _search.text.trim();
     if (query.isEmpty) return false;
     return widget.overview.exercises.every(
-      (exercise) => exercise.name.trim().toLowerCase() != query.toLowerCase(),
+      (exercise) =>
+          exercise.archived ||
+          exercise.name.trim().toLowerCase() != query.toLowerCase(),
     );
+  }
+
+  /// The exercise a typed name already belongs to, if it was taken out of the
+  /// library. It is not listed, but adding it again means that one, with the
+  /// history it has.
+  GymExercise? _archivedNamed(String name) {
+    for (final exercise in widget.overview.exercises) {
+      if (exercise.archived &&
+          exercise.name.trim().toLowerCase() == name.toLowerCase()) {
+        return exercise;
+      }
+    }
+    return null;
   }
 
   @override
@@ -119,6 +137,9 @@ class _ExercisePickerSheetState extends State<_ExercisePickerSheet> {
             focusNode: _focus,
             textCapitalization: TextCapitalization.words,
             textInputAction: TextInputAction.search,
+            // The longest name the server takes. A longer one is refused
+            // together with the whole workout it is on.
+            inputFormatters: [LengthLimitingTextInputFormatter(80)],
             decoration: const InputDecoration(
               hintText: 'Search your exercises',
               prefixIcon: Icon(Icons.search_rounded),
@@ -148,7 +169,10 @@ class _ExercisePickerSheetState extends State<_ExercisePickerSheet> {
                           detail: 'New exercise',
                           onTap: () => Navigator.pop(
                             context,
-                            ExerciseSelection(exercise: null, name: name),
+                            ExerciseSelection(
+                              exercise: _archivedNamed(name),
+                              name: name,
+                            ),
                           ),
                         );
                       }
@@ -162,10 +186,13 @@ class _ExercisePickerSheetState extends State<_ExercisePickerSheet> {
                           widget.overview.recentReferences.any(
                             (item) => item.exerciseId == exercise.id,
                           );
+                      final lastHere = reference == null
+                          ? ''
+                          : gymSetsSummary(reference.sets, raw: reference.raw);
                       return _ExerciseRow(
                         name: exercise.name,
-                        detail: reference?.raw.isNotEmpty == true
-                            ? 'Last here · ${reference!.raw}'
+                        detail: lastHere.isNotEmpty
+                            ? 'Last here · $lastHere'
                             : hasOtherGymHistory
                             ? 'History at another gym'
                             : 'No history here yet',

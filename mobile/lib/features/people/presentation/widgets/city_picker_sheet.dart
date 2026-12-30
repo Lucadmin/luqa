@@ -2,29 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:luqa/design_system/luqa_form_sheet.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/people/application/people_controller.dart';
 import 'package:luqa/features/people/domain/city_candidate.dart';
-
-/// What the picker came back with.
-///
-/// [city] is the one that was chosen. It is null when the search could not be
-/// made — offline, mostly — and the typed [name] is being taken at its word,
-/// which leaves the place listing without a pin until the server's geocoding
-/// batch has a guess at it.
-class PlaceChoice {
-  const PlaceChoice({
-    required this.name,
-    required this.label,
-    this.city,
-    this.isPrimary = false,
-  });
-
-  final String name;
-  final String label;
-  final CityCandidate? city;
-  final bool isPrimary;
-}
+import 'package:luqa/features/people/domain/person.dart';
 
 /// Choosing which city, rather than typing one and hoping.
 ///
@@ -34,23 +16,27 @@ class PlaceChoice {
 /// made on their behalf. Here the choice is the whole interaction: the
 /// candidates carry their region, country and size, which is what a person
 /// actually recognises a city by.
-Future<PlaceChoice?> showCityPickerSheet(
-  BuildContext context, {
-  required bool canChoosePrimary,
-}) {
-  return showModalBottomSheet<PlaceChoice>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    builder: (context) => FractionallySizedBox(
-      heightFactor: 0.88,
-      child: _CityPickerSheet(canChoosePrimary: canChoosePrimary),
-    ),
-  );
-}
+///
+/// The sheet saves for itself, so a save that fails is said here, with the
+/// choice still made.
+Future<void> showCityPickerSheet(BuildContext context, Person person) =>
+    showLuqaFormSheet<void>(
+      context,
+      builder: (context) => _CityPickerSheet(
+        personId: person.id,
+        // The first city is primary whether or not anybody asks, so there is
+        // nothing to offer until there is a second one.
+        canChoosePrimary: person.places.isNotEmpty,
+      ),
+    );
 
 class _CityPickerSheet extends ConsumerStatefulWidget {
-  const _CityPickerSheet({required this.canChoosePrimary});
+  const _CityPickerSheet({
+    required this.personId,
+    required this.canChoosePrimary,
+  });
+
+  final String personId;
 
   /// Only worth asking about when they already have a city: the first one is
   /// primary whether or not anybody chose it.
@@ -79,6 +65,10 @@ class _CityPickerSheetState extends ConsumerState<_CityPickerSheet> {
   /// showing results for what was typed two letters ago.
   int _generation = 0;
 
+  /// What the results answer. The field also reports a moved cursor, which is
+  /// not a new question.
+  String _asked = '';
+
   List<CityCandidate> _results = const [];
   bool _searching = false;
 
@@ -94,6 +84,9 @@ class _CityPickerSheetState extends ConsumerState<_CityPickerSheet> {
   bool _asTyped = false;
 
   bool _isPrimary = false;
+
+  bool _saving = false;
+  String? _error;
 
   @override
   void initState() {
@@ -115,8 +108,15 @@ class _CityPickerSheetState extends ConsumerState<_CityPickerSheet> {
 
   String get _query => _search.text.trim();
 
+  bool get _decided => _chosen != null || _asTyped;
+
   void _onQueryChanged() {
+    if (_query == _asked) return;
+    _asked = _query;
     _timer?.cancel();
+    // Whatever is still on its way was asked about different text, and may
+    // well land before the next search has even started.
+    _generation++;
     // Anything already on screen belongs to a query that is no longer what is
     // in the field, so it stops being an answer the moment a key is pressed.
     setState(() {
@@ -154,9 +154,12 @@ class _CityPickerSheetState extends ConsumerState<_CityPickerSheet> {
   }
 
   void _choose(CityCandidate? city) {
+    // An answer still on its way has nothing left to say.
+    _generation++;
     setState(() {
       _chosen = city;
       _asTyped = city == null;
+      _searching = false;
     });
     // The label is the only thing left to say, so put the cursor on it.
     FocusScope.of(context).unfocus();
@@ -165,41 +168,55 @@ class _CityPickerSheetState extends ConsumerState<_CityPickerSheet> {
   void _unchoose() => setState(() {
     _chosen = null;
     _asTyped = false;
+    _error = null;
   });
 
-  void _add() {
+  Future<void> _add() async {
+    final name = _chosen?.name ?? _query;
+    if (name.isEmpty || _saving) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
     final label = _label.text.trim();
-    Navigator.of(context).pop(
-      PlaceChoice(
-        name: _chosen?.name ?? _query,
-        label: label.isEmpty ? 'Home' : label,
-        city: _chosen,
-        isPrimary: _isPrimary,
-      ),
-    );
+    final ok = await ref
+        .read(peopleControllerProvider.notifier)
+        .addPlace(
+          widget.personId,
+          label: label.isEmpty ? 'Home' : label,
+          city: name,
+          chosen: _chosen,
+          isPrimary: _isPrimary,
+        );
+    if (!mounted) return;
+    if (ok) {
+      Navigator.of(context).pop();
+      return;
+    }
+    setState(() {
+      _saving = false;
+      _error = ref.read(peopleControllerProvider).error;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        LuqaSpacing.lg,
-        LuqaSpacing.sm,
-        LuqaSpacing.lg,
-        MediaQuery.viewInsetsOf(context).bottom + LuqaSpacing.lg,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: LuqaSpacing.sm),
-          Text('Add a city', style: theme.textTheme.titleLarge),
-          const SizedBox(height: LuqaSpacing.lg),
-          if (_chosen == null && !_asTyped)
-            ..._searchStep(theme)
-          else
-            ..._labelStep(theme),
-        ],
+    return LuqaFormSheet(
+      title: 'Add a city',
+      actionLabel: 'Add',
+      onAction: _decided ? _add : null,
+      isDirty: _query.isNotEmpty,
+      isBusy: _saving,
+      error: _error,
+      child: ConstrainedBox(
+        // Room held open, so the sheet does not jump as answers come and go.
+        constraints: const BoxConstraints(minHeight: 280),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: _decided ? _labelStep(theme) : _searchStep(theme),
+        ),
       ),
     );
   }
@@ -217,76 +234,78 @@ class _CityPickerSheetState extends ConsumerState<_CityPickerSheet> {
       ),
     ),
     const SizedBox(height: LuqaSpacing.lg),
-    Expanded(child: _results.isEmpty ? _noResults(theme) : _resultList()),
+    if (_results.isEmpty) _noResults(theme) else ..._resultRows(),
   ];
 
-  Widget _resultList() => ListView.separated(
-    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-    itemCount: _results.length,
-    separatorBuilder: (_, _) => const Divider(),
-    itemBuilder: (context, index) {
-      final city = _results[index];
-      return _CityRow(
+  List<Widget> _resultRows() => [
+    for (final (index, city) in _results.indexed) ...[
+      if (index > 0) const Divider(),
+      _CityRow(
         key: ValueKey('city-candidate-${city.id}'),
         city: city,
         onTap: () => _choose(city),
-      );
-    },
-  );
+      ),
+    ],
+  ];
 
-  /// Nothing to show yet, nothing to show at all, or nothing reachable. Three
-  /// different sentences, because they ask for three different things.
+  /// Nothing to ask yet, still asking, nothing found, or nothing reachable.
+  /// Different sentences, because they ask for different things.
   Widget _noResults(ThemeData theme) {
     final muted = theme.textTheme.bodyLarge?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
     );
 
     if (_query.length < _minQuery) {
-      return Center(
-        child: Text(
-          'Type a city name to see which one you mean.',
+      return Text(
+        'Type a city name to see which one you mean.',
+        textAlign: TextAlign.center,
+        style: muted,
+      );
+    }
+
+    // Offered while the search is still out as well: a connection that hangs
+    // must not leave a spinner as the only thing to do.
+    final asTyped = TextButton(
+      key: const ValueKey('place-as-typed'),
+      onPressed: () => _choose(null),
+      child: Text('Use “$_query” as typed', textAlign: TextAlign.center),
+    );
+    if (_searching) {
+      return Column(
+        children: [
+          const CircularProgressIndicator(),
+          const SizedBox(height: LuqaSpacing.md),
+          asTyped,
+        ],
+      );
+    }
+
+    return Column(
+      children: [
+        Text(
+          _unreachable
+              ? 'No connection, so the city list is not available.'
+              : 'No city called “$_query”.',
           textAlign: TextAlign.center,
           style: muted,
         ),
-      );
-    }
-    if (_searching) {
-      return const Center(child: CircularProgressIndicator());
-    }
-
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            _unreachable
-                ? 'No connection, so the city list is not available.'
-                : 'No city called “$_query”.',
-            textAlign: TextAlign.center,
-            style: muted,
+        const SizedBox(height: LuqaSpacing.sm),
+        Text(
+          _unreachable
+              // Said plainly: this is the fallback, and it is worse than
+              // picking. What it costs is the pin, until the server catches
+              // up.
+              ? 'You can add it as typed and it will find itself on the '
+                    'map later.'
+              : 'Check the spelling, or add it as typed.',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
-          const SizedBox(height: LuqaSpacing.sm),
-          Text(
-            _unreachable
-                // Said plainly: this is the fallback, and it is worse than
-                // picking. What it costs is the pin, until the server catches
-                // up.
-                ? 'You can add it as typed and it will find itself on the map '
-                      'later.'
-                : 'Check the spelling, or add it as typed.',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: LuqaSpacing.md),
-          TextButton(
-            key: const ValueKey('place-as-typed'),
-            onPressed: () => _choose(null),
-            child: Text('Add “$_query” as typed'),
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(height: LuqaSpacing.md),
+        asTyped,
+      ],
     );
   }
 
@@ -320,6 +339,7 @@ class _CityPickerSheetState extends ConsumerState<_CityPickerSheet> {
           labelText: 'What it is',
           helperText: 'Home, parents, where they summer',
         ),
+        onSubmitted: (_) => _add(),
       ),
       if (widget.canChoosePrimary) ...[
         const SizedBox(height: LuqaSpacing.sm),
@@ -332,12 +352,6 @@ class _CityPickerSheetState extends ConsumerState<_CityPickerSheet> {
           subtitle: const Text('Shown under their name'),
         ),
       ],
-      const Spacer(),
-      FilledButton(
-        key: const ValueKey('place-add'),
-        onPressed: _add,
-        child: const Text('Add'),
-      ),
     ];
   }
 }

@@ -21,6 +21,10 @@ class _GymHistoryScreenState extends ConsumerState<GymHistoryScreen> {
   bool _loadingMore = false;
   String? _error;
 
+  /// Bumped by every read of the list from the top, so a page asked for before
+  /// one is not added to what came after it.
+  int _generation = 0;
+
   @override
   void initState() {
     super.initState();
@@ -28,20 +32,22 @@ class _GymHistoryScreenState extends ConsumerState<GymHistoryScreen> {
   }
 
   Future<void> _loadFirst() async {
+    final generation = ++_generation;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final page = await ref.read(gymRepositoryProvider).loadSessions();
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _sessions = page.sessions;
         _nextCursor = page.nextCursor;
         _loading = false;
+        _loadingMore = false;
       });
     } on Object {
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _loading = false;
         _error = 'Could not load workout history.';
@@ -49,29 +55,61 @@ class _GymHistoryScreenState extends ConsumerState<GymHistoryScreen> {
     }
   }
 
+  /// Reads the same stretch again without taking it off the screen.
+  ///
+  /// This screen stays underneath the workouts opened from it, so one that was
+  /// edited or deleted there would still be listed as it was.
+  Future<void> _reload() async {
+    if (_loading || _error != null) return;
+    final generation = ++_generation;
+    try {
+      final page = await ref
+          .read(gymRepositoryProvider)
+          .loadSessions(limit: _sessions.length < 20 ? 20 : _sessions.length);
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _sessions = page.sessions;
+        _nextCursor = page.nextCursor;
+        _loadingMore = false;
+      });
+    } on Object {
+      // What is on screen is still the last thing that was read.
+      if (mounted && generation == _generation) {
+        setState(() => _loadingMore = false);
+      }
+    }
+  }
+
   Future<void> _loadMore() async {
     final cursor = _nextCursor;
     if (cursor == null || _loadingMore) return;
+    final generation = _generation;
     setState(() => _loadingMore = true);
     try {
       final page = await ref
           .read(gymRepositoryProvider)
           .loadSessions(cursor: cursor);
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _sessions = [..._sessions, ...page.sessions];
         _nextCursor = page.nextCursor;
         _loadingMore = false;
       });
     } on Object {
-      if (mounted) setState(() => _loadingMore = false);
+      if (mounted && generation == _generation) {
+        setState(() => _loadingMore = false);
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final overview = ref.watch(gymOverviewControllerProvider).overview;
-    final now = ref.watch(gymNowProvider);
+    final now = ref.read(gymClockProvider)();
+    ref.listen(
+      gymOverviewControllerProvider.select((state) => state.overview),
+      (_, _) => _reload(),
+    );
     return Scaffold(
       appBar: AppBar(title: const Text('Workout history')),
       body: _loading

@@ -187,10 +187,10 @@ DateTime? _instant(Object? value) =>
     value == null ? null : DateTime.parse(value as String).toLocal();
 
 /// Appends [next], folding it into what is already queued for the same row.
-List<HabitMutation> foldHabits(
-  List<HabitMutation> queue,
-  HabitMutation next,
-) {
+///
+/// Nothing the server may already have acted on should be handed in; the sync
+/// queue keeps those out and lets [next] follow them.
+List<HabitMutation> foldHabits(List<HabitMutation> queue, HabitMutation next) {
   switch (next) {
     case WriteHabitLog(:final log):
       // Four taps on one habit are one request. The newest state supersedes
@@ -233,26 +233,34 @@ List<HabitMutation> foldHabits(
 
     case ArchiveHabit(:final habitId):
       // Archiving something this device made and has not sent yet drops the
-      // create as well: there is nothing for the server to be told about.
-      final survivors = [
-        for (final pending in queue)
-          if (!(pending is CreateHabit && pending.habit.id == habitId) &&
-              !(pending is UpdateHabit && pending.habit.id == habitId))
-            pending,
-      ];
+      // create as well: there is nothing for the server to be told about. Its
+      // check-ins go with it, or each would be refused and reported as lost.
       final wasUnsentCreate = queue.any(
         (pending) => pending is CreateHabit && pending.habit.id == habitId,
       );
+      final survivors = [
+        for (final pending in queue)
+          if (!(pending is CreateHabit &&
+                  wasUnsentCreate &&
+                  pending.habit.id == habitId) &&
+              !(pending is UpdateHabit && pending.habit.id == habitId) &&
+              !(pending is WriteHabitLog &&
+                  wasUnsentCreate &&
+                  pending.log.habitId == habitId))
+            pending,
+      ];
       return wasUnsentCreate ? survivors : [...survivors, next];
 
     case ReorderHabits():
       // Only the latest ordering matters; the ones before it are states the
       // list passed through, not states the server needs to be walked through.
-      return _replaceOrAppend(
-        queue,
+      // At the back rather than in the old one's place: it may name a habit
+      // whose create was queued since, which the server has to see first.
+      return [
+        for (final pending in queue)
+          if (pending is! ReorderHabits) pending,
         next,
-        (pending) => pending is ReorderHabits,
-      );
+      ];
 
     case CreateHabit():
       return [...queue, next];
@@ -299,14 +307,8 @@ HabitMutation _withQueuedAt(HabitMutation mutation, DateTime queuedAt) =>
         name: name,
         queuedAt: queuedAt,
       ),
-      ReorderHabits(:final ids) => ReorderHabits(
-        ids: ids,
-        queuedAt: queuedAt,
-      ),
-      WriteHabitLog(:final log) => WriteHabitLog(
-        log: log,
-        queuedAt: queuedAt,
-      ),
+      ReorderHabits(:final ids) => ReorderHabits(ids: ids, queuedAt: queuedAt),
+      WriteHabitLog(:final log) => WriteHabitLog(log: log, queuedAt: queuedAt),
     };
 
 /// Repoints a queue at the id the server chose, when it did not accept the one

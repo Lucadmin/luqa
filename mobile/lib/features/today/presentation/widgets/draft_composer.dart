@@ -153,7 +153,8 @@ class _DraftComposerState extends ConsumerState<DraftComposer> {
                             button: true,
                             label:
                                 'Change times. Currently ${clock(draft.start)} '
-                                'to ${clock(draft.end)}',
+                                'to ${clock(draft.end)}'
+                                '${nextDays(draft.start, draft.end)}',
                             child: InkWell(
                               onTap: widget.onEditTimes,
                               borderRadius: BorderRadius.circular(
@@ -169,36 +170,51 @@ class _DraftComposerState extends ConsumerState<DraftComposer> {
                                 ),
                                 child: Row(
                                   children: [
+                                    // Wrapped rather than squeezed: at large
+                                    // text an ellipsis would eat the end time.
                                     Flexible(
-                                      child: Text(
-                                        '${clock(draft.start)} – '
-                                        '${clock(draft.end)}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.labelLarge
-                                            ?.copyWith(
-                                              fontFeatures: const [
-                                                FontFeature.tabularFigures(),
-                                              ],
+                                      child: Wrap(
+                                        spacing: LuqaSpacing.sm,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          Text(
+                                            '${clock(draft.start)} – '
+                                            '${clock(draft.end)}',
+                                            style: theme.textTheme.labelLarge
+                                                ?.copyWith(
+                                                  fontFeatures: const [
+                                                    FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
+                                          ),
+                                          // Its own word, so a wrap cannot
+                                          // split it.
+                                          if (nextDays(
+                                            draft.start,
+                                            draft.end,
+                                          ).isNotEmpty)
+                                            Text(
+                                              nextDays(
+                                                draft.start,
+                                                draft.end,
+                                              ).trim(),
+                                              style: theme.textTheme.labelLarge,
                                             ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: LuqaSpacing.sm),
-                                    Flexible(
-                                      child: Text(
-                                        compactDuration(draft.duration),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.labelMedium
-                                            ?.copyWith(
-                                              color: theme
-                                                  .colorScheme
-                                                  .onSurfaceVariant,
-                                              fontWeight: FontWeight.w500,
-                                              fontFeatures: const [
-                                                FontFeature.tabularFigures(),
-                                              ],
-                                            ),
+                                          Text(
+                                            compactDuration(draft.duration),
+                                            style: theme.textTheme.labelMedium
+                                                ?.copyWith(
+                                                  color: theme
+                                                      .colorScheme
+                                                      .onSurfaceVariant,
+                                                  fontWeight: FontWeight.w500,
+                                                  fontFeatures: const [
+                                                    FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                     const SizedBox(width: LuqaSpacing.xs),
@@ -256,6 +272,11 @@ class _DraftComposerState extends ConsumerState<DraftComposer> {
                             key: const ValueKey('save-draft-button'),
                             tooltip: draft.isNew ? 'Add entry' : 'Save changes',
                             onPressed: _save,
+                            // The app's icon button theme sets ink, which is
+                            // black on purple.
+                            style: IconButton.styleFrom(
+                              foregroundColor: theme.colorScheme.onPrimary,
+                            ),
                             icon: const Icon(Icons.check_rounded),
                           ),
                         ),

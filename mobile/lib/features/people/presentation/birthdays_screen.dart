@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:luqa/design_system/luqa_section_header.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/people/application/people_controller.dart';
 import 'package:luqa/features/people/domain/people_math.dart';
@@ -41,10 +42,20 @@ class BirthdaysView extends ConsumerWidget {
 
     if (birthdays.isEmpty && withoutBirthday.isEmpty) return const _Empty();
 
+    // Already in order of how soon, so a change of month starts a group.
+    final months = <List<UpcomingBirthday>>[];
+    for (final birthday in birthdays) {
+      if (months.isEmpty ||
+          months.last.first.date.month != birthday.date.month) {
+        months.add([]);
+      }
+      months.last.add(birthday);
+    }
+
     return ListView(
       padding: EdgeInsets.fromLTRB(
         LuqaSpacing.lg,
-        LuqaSpacing.sm,
+        0,
         LuqaSpacing.lg,
         LuqaSpacing.section + MediaQuery.paddingOf(context).bottom,
       ),
@@ -56,31 +67,30 @@ class BirthdaysView extends ConsumerWidget {
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ),
-        for (var index = 0; index < birthdays.length; index += 1) ...[
-          if (index == 0 ||
-              birthdays[index].date.month != birthdays[index - 1].date.month)
-            _MonthHeading(month: birthdays[index].date.month),
-          PersonRow(
-            key: ValueKey('birthday-${birthdays[index].person.id}'),
-            person: birthdays[index].person,
-            detail: _detail(birthdays[index]),
-            trailing: _DayMark(date: birthdays[index].date),
-            onTap: () => context.push('/people/${birthdays[index].person.id}'),
-          ),
+        for (final month in months) ...[
+          LuqaSectionHeader(_monthNames[month.first.date.month - 1]),
+          ...dividedRows([
+            for (final birthday in month)
+              PersonRow(
+                key: ValueKey('birthday-${birthday.person.id}'),
+                person: birthday.person,
+                detail: _detail(birthday),
+                trailing: _DayMark(date: birthday.date),
+                onTap: () => context.push('/people/${birthday.person.id}'),
+              ),
+          ]),
         ],
         if (withoutBirthday.isNotEmpty) ...[
-          const SizedBox(height: LuqaSpacing.section),
-          Text(
-            'No birthday on file',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: LuqaSpacing.sm),
-          for (final person in withoutBirthday)
-            PersonRow(
-              key: ValueKey('no-birthday-${person.id}'),
-              person: person,
-              onTap: () => context.push('/people/${person.id}'),
-            ),
+          const SizedBox(height: LuqaSpacing.xl),
+          const LuqaSectionHeader('No birthday on file'),
+          ...dividedRows([
+            for (final person in withoutBirthday)
+              PersonRow(
+                key: ValueKey('no-birthday-${person.id}'),
+                person: person,
+                onTap: () => context.push('/people/${person.id}'),
+              ),
+          ]),
         ],
       ],
     );
@@ -95,43 +105,20 @@ class BirthdaysView extends ConsumerWidget {
   }
 }
 
-class _MonthHeading extends StatelessWidget {
-  const _MonthHeading({required this.month});
-
-  final int month;
-
-  static const _names = [
-    'January',
-    'February',
-    'March',
-    'April',
-    'May',
-    'June',
-    'July',
-    'August',
-    'September',
-    'October',
-    'November',
-    'December',
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(
-        top: LuqaSpacing.xl,
-        bottom: LuqaSpacing.xs,
-      ),
-      child: Text(
-        _names[month - 1],
-        style: theme.textTheme.labelMedium?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
-        ),
-      ),
-    );
-  }
-}
+const _monthNames = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
 
 /// The day of the month, in tabular figures so a column of them lines up.
 class _DayMark extends StatelessWidget {

@@ -160,10 +160,7 @@ void main() {
       );
 
       expect(
-        await store.readRecords(
-          namespace: 'a',
-          collection: 'outbox.timeline',
-        ),
+        await store.readRecords(namespace: 'a', collection: 'outbox.timeline'),
         ['one', 'two', 'three'],
       );
     });
@@ -182,10 +179,7 @@ void main() {
       );
 
       expect(
-        await store.readRecords(
-          namespace: 'a',
-          collection: 'outbox.timeline',
-        ),
+        await store.readRecords(namespace: 'a', collection: 'outbox.timeline'),
         ['only'],
       );
     });
@@ -246,7 +240,9 @@ void main() {
         collection: 'outbox.timeline',
         values: [
           'not json at all',
-          jsonEncode(CreateEntry(entry: _entry('kept'), queuedAt: _at).toJson()),
+          jsonEncode(
+            CreateEntry(entry: _entry('kept'), queuedAt: _at).toJson(),
+          ),
         ],
       );
 
@@ -341,7 +337,7 @@ void main() {
       const namespace = 'legacy-corrupt';
       await SharedPreferencesAsync().setString(
         'luqa.outbox.timeline.v1.'
-        '${base64Url.encode(utf8.encode(namespace))}',
+            '${base64Url.encode(utf8.encode(namespace))}',
         'not json at all',
       );
 

@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/money/domain/money_models.dart';
 import 'package:luqa/features/money/presentation/money_formatters.dart';
+import 'package:luqa/features/money/presentation/widgets/money_layout.dart';
 import 'package:luqa/features/money/presentation/widgets/person_avatar.dart';
 
 /// One person's standing, as a row on a continuous surface.
 ///
 /// Not a card: a list of cards turns fifteen people into fifteen competing
 /// objects. Space, a divider and the amount's alignment do the separating.
+/// The name is said once; the line under it carries only the direction.
 class BalanceRow extends StatelessWidget {
   const BalanceRow({
     required this.balance,
@@ -28,23 +30,33 @@ class BalanceRow extends StatelessWidget {
     final palette = LuqaPalette.of(context);
     final person = balance.person;
     final settled = balance.settled;
-    final amountColor = settled
-        ? theme.colorScheme.onSurfaceVariant
-        : balance.balanceCents > 0
-        ? palette.credit
-        : palette.debit;
+    final stacked = moneyStacked(context);
 
     final detail = <String>[
       if (settled)
         balance.lastActivity == null
             ? 'Nothing yet'
-            : 'Settled up · ${moneyDayLabel(context, balance.lastActivity!, now ?? DateTime.now())}'
+            : moneyDayLabel(
+                context,
+                balance.lastActivity!,
+                now ?? DateTime.now(),
+              )
       else
-        balanceLabel(balance.balanceCents, person.name),
+        balance.balanceCents > 0 ? 'owes you' : 'you owe',
       if (balance.coveredCents > 0)
         '${formatMoney(balance.coveredCents, currency, compact: true)} covered',
       if (person.archived) 'Archived',
     ];
+
+    final amount = settled
+        ? null
+        : Text(
+            formatMoney(balance.balanceCents.abs(), currency, compact: true),
+            style: theme.textTheme.titleLarge?.copyWith(
+              color: balance.balanceCents > 0 ? palette.credit : palette.debit,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          );
 
     return InkWell(
       onTap: onTap,
@@ -56,7 +68,7 @@ class BalanceRow extends StatelessWidget {
                   '${formatMoney(balance.balanceCents.abs(), currency)}',
         excludeSemantics: true,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.md),
+          padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.sm),
           child: Row(
             children: [
               PersonAvatar(
@@ -80,29 +92,20 @@ class BalanceRow extends StatelessWidget {
                     ),
                     Text(
                       detail.join(' · '),
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
+                    if (stacked) ?amount,
                   ],
                 ),
               ),
-              const SizedBox(width: LuqaSpacing.md),
-              Text(
-                settled
-                    ? '—'
-                    : formatMoney(
-                        balance.balanceCents.abs(),
-                        currency,
-                        compact: true,
-                      ),
-                style: theme.textTheme.titleLarge?.copyWith(
-                  color: amountColor,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
+              if (!stacked && amount != null) ...[
+                const SizedBox(width: LuqaSpacing.md),
+                amount,
+              ],
             ],
           ),
         ),

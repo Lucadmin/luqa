@@ -13,39 +13,42 @@ String habitDuration(int seconds) {
   return '${hours}h ${minutes}m';
 }
 
-/// The line under a habit's name: where it has got to, and when it is due.
+/// When a habit is due, or null when that is simply every day.
 ///
-/// Built as parts rather than a sentence so a long name and a large text size
-/// can drop the tail rather than wrapping into three lines.
-String habitProgressLine(HabitDay day, DateTime now) {
-  final parts = <String>[];
+/// Said only where it tells one row from the next: "Every day" under each of
+/// them is the same word a dozen times and no information.
+String? habitScheduleLine(HabitDay day) {
   final habit = day.habit;
-
-  switch (habit.goalType) {
-    case HabitGoalType.time:
-      final period = goalPeriodLabel(habit.goalPeriod);
-      parts.add(
-        '${habitDuration(day.liveSeconds(now))} / '
-        '${habitDuration(habit.targetSeconds)}'
-        '${period.isEmpty ? '' : ' $period'}',
-      );
-    case HabitGoalType.count:
-      parts.add('${day.count} / ${habit.targetCount}');
-    case HabitGoalType.task:
-      break;
-  }
-
+  final period = habit.goalType == HabitGoalType.time
+      ? goalPeriodLabel(habit.goalPeriod)
+      : '';
   final target = day.periodTarget;
-  if (target != null) {
-    parts.add(
-      '${day.periodDone ?? 0}/$target ${quotaPeriodLabel(habit.scheduleType)}',
-    );
-  } else {
-    parts.add(scheduleSummary(habit));
-  }
-
-  return parts.join(' · ');
+  final schedule = target != null
+      ? '${day.periodDone ?? 0}/$target ${quotaPeriodLabel(habit.scheduleType)}'
+      : scheduleSummary(habit);
+  final parts = [
+    if (schedule != 'Every day') schedule,
+    if (period.isNotEmpty) period,
+  ];
+  return parts.isEmpty ? null : parts.join(' · ');
 }
+
+/// Time put in against the goal. Counts and tasks say theirs in the control.
+String? habitTimeValue(HabitDay day, DateTime now) =>
+    day.habit.goalType != HabitGoalType.time
+    ? null
+    : '${habitDuration(day.liveSeconds(now))} / '
+          '${habitDuration(day.habit.targetSeconds)}';
+
+/// Where the day has got to, as a screen reader would say it.
+String habitProgressSpoken(HabitDay day, DateTime now) =>
+    switch (day.habit.goalType) {
+      HabitGoalType.task => day.done ? 'done' : 'not done',
+      HabitGoalType.count => '${day.count} of ${day.habit.targetCount}',
+      HabitGoalType.time =>
+        '${habitDuration(day.liveSeconds(now))} of '
+            '${habitDuration(day.habit.targetSeconds)}',
+    };
 
 /// What the check-in control does next, as a screen reader would say it.
 String habitActionLabel(HabitDay day) => switch (day.habit.goalType) {

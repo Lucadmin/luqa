@@ -5,6 +5,8 @@ import 'package:luqa/features/today/data/outbox.dart';
 import 'package:luqa/features/today/domain/time_entry.dart';
 import 'package:luqa_api/api.dart' as api;
 
+import '../../helpers/transport_failures.dart';
+
 class MemoryOutbox implements Outbox<TimelineMutation> {
   List<TimelineMutation> stored = const [];
 
@@ -37,14 +39,7 @@ class FakeApi implements LuqaApi {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 
   void _check() {
-    if (offline) {
-      throw api.ApiException.withInner(
-        400,
-        'Connection refused',
-        const SocketExceptionStub(),
-        StackTrace.current,
-      );
-    }
+    if (offline) throw noSignal();
   }
 
   @override
@@ -186,10 +181,4 @@ class FakeApi implements LuqaApi {
 
   @override
   Future<void> signOut() => throw UnimplementedError();
-}
-
-/// Any non-null inner exception is what marks an ApiException as a transport
-/// failure rather than a considered refusal.
-class SocketExceptionStub implements Exception {
-  const SocketExceptionStub();
 }

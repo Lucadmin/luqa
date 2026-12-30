@@ -1,7 +1,6 @@
 import 'package:luqa/features/money/data/money_outbox.dart';
 import 'package:luqa/features/money/data/money_repository.dart';
 import 'package:luqa/features/money/domain/money_models.dart';
-import 'package:luqa/features/money/domain/money_split.dart';
 
 /// Keeping the queue of unsent money writes as small as it can honestly be.
 ///
@@ -13,38 +12,30 @@ import 'package:luqa/features/money/domain/money_split.dart';
 List<MoneyMutation> foldMoney(List<MoneyMutation> queue, MoneyMutation next) {
   switch (next) {
     case UpdateExpense(:final expenseId, :final write):
-      final folded = <MoneyMutation>[];
-      var absorbed = false;
-      for (final pending in queue) {
-        switch (pending) {
+      return _foldInto(
+        queue,
+        next,
+        (pending) => switch (pending) {
           // Editing a bill that has not been created yet is just a different
           // create; there is nothing on the server to patch.
-          case CreateExpense(expenseId: final id) when id == expenseId:
-            folded.add(
-              CreateExpense(
-                expenseId: expenseId,
-                write: write,
-                createdAt: pending.createdAt,
-                queuedAt: pending.queuedAt,
-              ),
-            );
-            absorbed = true;
+          CreateExpense(expenseId: final id) when id == expenseId =>
+            CreateExpense(
+              expenseId: expenseId,
+              write: write,
+              createdAt: pending.createdAt,
+              queuedAt: pending.queuedAt,
+            ),
           // A bill is saved wholesale, so only the newest edit matters.
-          case UpdateExpense(expenseId: final id) when id == expenseId:
-            folded.add(
-              UpdateExpense(
-                expenseId: expenseId,
-                write: write,
-                previous: pending.previous,
-                queuedAt: pending.queuedAt,
-              ),
-            );
-            absorbed = true;
-          case _:
-            folded.add(pending);
-        }
-      }
-      return absorbed ? folded : [...folded, next];
+          UpdateExpense(expenseId: final id) when id == expenseId =>
+            UpdateExpense(
+              expenseId: expenseId,
+              write: write,
+              previous: pending.previous,
+              queuedAt: pending.queuedAt,
+            ),
+          _ => null,
+        },
+      );
 
     case DeleteExpense(previous: final expense):
       // A bill created and deleted on the same offline stretch never has to
@@ -60,65 +51,55 @@ List<MoneyMutation> foldMoney(List<MoneyMutation> queue, MoneyMutation next) {
       return createdHere ? kept : [...kept, next];
 
     case UpdatePerson(:final personId):
-      final folded = <MoneyMutation>[];
-      var absorbed = false;
-      for (final pending in queue) {
-        switch (pending) {
-          // A connection can point at another locally-created person. Keep it
-          // behind both creates rather than burying it inside one create that
-          // the server cannot validate until the other endpoint exists.
-          case CreatePerson(:final person)
-              when person.id == personId &&
-                  next.connections == null &&
-                  next.closeness == null &&
-                  !next.clearCloseness:
-            folded.add(
-              CreatePerson(
-                person: next.applyTo(person),
-                queuedAt: pending.queuedAt,
-              ),
-            );
-            absorbed = true;
-          case UpdatePerson(personId: final id) when id == personId:
-            folded.add(next.mergedOver(pending));
-            absorbed = true;
-          case _:
-            folded.add(pending);
-        }
-      }
-      return absorbed ? folded : [...folded, next];
+      return _foldInto(
+        queue,
+        next,
+        (pending) => switch (pending) {
+          CreatePerson(:final person)
+              when person.id == personId && _fitsInACreate(next) =>
+            CreatePerson(
+              person: next.applyTo(person),
+              queuedAt: pending.queuedAt,
+            ),
+          UpdatePerson(personId: final id) when id == personId =>
+            next.mergedOver(pending),
+          _ => null,
+        },
+      );
 
     case DeletePerson(:final personId):
       final createdHere = queue.any(
         (pending) => pending is CreatePerson && pending.person.id == personId,
       );
-      final kept = [
+      // Somebody already on a bill is archived rather than erased, and that is
+      // the server's to do: dropping their create would leave the bill behind
+      // it naming a person nobody has heard of, and lose the bill.
+      if (createdHere && _isNamedInQueue(queue, personId)) {
+        return [...queue, next];
+      }
+      // Everything about somebody the server has still goes: they may only be
+      // archived, and a note written the minute before is part of what stays.
+      if (!createdHere) return [...queue, next];
+      return [
         for (final pending in queue)
           if (!_touchesPerson(pending, personId)) pending,
       ];
-      return createdHere ? kept : [...kept, next];
 
     case UpdateGroup(:final groupId):
-      final folded = <MoneyMutation>[];
-      var absorbed = false;
-      for (final pending in queue) {
-        switch (pending) {
-          case CreateGroup(:final group) when group.id == groupId:
-            folded.add(
-              CreateGroup(
-                group: next.applyTo(group),
-                queuedAt: pending.queuedAt,
-              ),
-            );
-            absorbed = true;
-          case UpdateGroup(groupId: final id) when id == groupId:
-            folded.add(next.mergedOver(pending));
-            absorbed = true;
-          case _:
-            folded.add(pending);
-        }
-      }
-      return absorbed ? folded : [...folded, next];
+      return _foldInto(
+        queue,
+        next,
+        (pending) => switch (pending) {
+          CreateGroup(:final group) when group.id == groupId => CreateGroup(
+            group: next.applyTo(group),
+            queuedAt: pending.queuedAt,
+          ),
+          UpdateGroup(groupId: final id) when id == groupId => next.mergedOver(
+            pending,
+          ),
+          _ => null,
+        },
+      );
 
     case DeleteGroup(:final groupId):
       final createdHere = queue.any(
@@ -202,6 +183,72 @@ List<MoneyMutation> foldMoney(List<MoneyMutation> queue, MoneyMutation next) {
   }
 }
 
+/// Folds an edit into the newest thing already queued about the same row, or
+/// queues it behind everything when there is nothing it can go into.
+///
+/// [absorb] answers with the entry the edit turns a pending one into, or null
+/// when the two are not about the same row.
+///
+/// Folding moves an edit forward to where the older write stands, and that is
+/// not always allowed: a bill written before somebody was added, then edited to
+/// put them on it, would reach the server ahead of the person it names and be
+/// refused. Such an edit waits its turn behind the create it depends on.
+List<MoneyMutation> _foldInto(
+  List<MoneyMutation> queue,
+  MoneyMutation next,
+  MoneyMutation? Function(MoneyMutation pending) absorb,
+) {
+  final names = _namedBy(next);
+  for (var i = queue.length - 1; i >= 0; i--) {
+    final pending = queue[i];
+    final absorbed = absorb(pending);
+    if (absorbed != null) {
+      return [...queue.take(i), absorbed, ...queue.skip(i + 1)];
+    }
+    if ((pending is CreatePerson || pending is CreateGroup) &&
+        names.contains(pending.subjectId)) {
+      break;
+    }
+  }
+  return [...queue, next];
+}
+
+/// Everyone and every group a write names besides the row it is about. They
+/// have to be on the server before it is.
+Set<String> _namedBy(MoneyMutation mutation) => switch (mutation) {
+  CreateExpense(:final write) || UpdateExpense(:final write) => {
+    for (final participant in write.participants) participant.personId,
+    ?write.paidByPersonId,
+    ?write.groupId,
+  },
+  CreateGroup(:final group) => group.memberIds.toSet(),
+  UpdateGroup(:final memberIds) => {...?memberIds},
+  UpdatePerson(:final connections) => {
+    for (final connection in connections ?? const <PersonConnection>[])
+      connection.personId,
+  },
+  CreateSettlement(:final settlement) => {settlement.personId},
+  _ => const {},
+};
+
+bool _isNamedInQueue(List<MoneyMutation> queue, String id) =>
+    queue.any((pending) => _namedBy(pending).contains(id));
+
+/// Whether an edit says only things a create can carry.
+///
+/// Anything else folded into one would be on this device and never be sent:
+/// the create has no field for an archived person, a corrected last-seen date
+/// or a connection — and a connection can point at another person who does not
+/// exist on the server yet either.
+bool _fitsInACreate(UpdatePerson edit) =>
+    edit.connections == null &&
+    edit.closeness == null &&
+    !edit.clearCloseness &&
+    edit.lastSeenAt == null &&
+    !edit.clearLastSeen &&
+    edit.archived == null &&
+    edit.order == null;
+
 /// Drops a queued create and its removal, or queues the removal when the row
 /// already exists on the server.
 List<MoneyMutation> _dropOrQueue(
@@ -275,6 +322,23 @@ bool _touchesGroup(MoneyMutation pending, String groupId) => switch (pending) {
   DeleteGroup(groupId: final id) => id == groupId,
   _ => false,
 };
+
+bool _touchesSettlement(MoneyMutation pending, String settlementId) =>
+    switch (pending) {
+      CreateSettlement(:final settlement) => settlement.id == settlementId,
+      DeleteSettlement(:final previous) => previous.id == settlementId,
+      _ => false,
+    };
+
+/// Whether [pending] changes the row [id] of [table].
+bool touchesRow(MoneyMutation pending, String table, String id) =>
+    switch (table) {
+      'money_expense' => _touchesExpense(pending, id),
+      'person' => _touchesPerson(pending, id),
+      'money_group' => _touchesGroup(pending, id),
+      'money_settlement' => _touchesSettlement(pending, id),
+      _ => false,
+    };
 
 List<MoneyMutation> remapPersonId(
   List<MoneyMutation> queue,
@@ -360,6 +424,8 @@ List<MoneyMutation> remapPersonId(
             clearCadence: pending.clearCadence,
             closeness: pending.closeness,
             clearCloseness: pending.clearCloseness,
+            lastSeenAt: pending.lastSeenAt,
+            clearLastSeen: pending.clearLastSeen,
             connections: connections == null
                 ? null
                 : [
@@ -475,20 +541,7 @@ ExpenseWrite _remapWrite(ExpenseWrite write, String from, String to) {
     (participant) => participant.personId == from,
   );
   if (!touchesPayer && !touchesParticipant) return write;
-  return write.copyWith(
-    paidByPersonId: touchesPayer ? to : write.paidByPersonId,
-    participants: [
-      for (final participant in write.participants)
-        participant.personId == from
-            ? SplitParticipant(
-                personId: to,
-                percentBp: participant.percentBp,
-                amountCents: participant.amountCents,
-                gifted: participant.gifted,
-              )
-            : participant,
-    ],
-  );
+  return write.withPeople((id) => id == from ? to : id);
 }
 
 /// Rewrites references to a group this device named itself.

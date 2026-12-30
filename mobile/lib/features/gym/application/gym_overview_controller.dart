@@ -18,13 +18,6 @@ import 'package:luqa/features/gym/domain/gym_models.dart';
 /// passing, calls this.
 final gymClockProvider = Provider<DateTime Function()>((ref) => DateTime.now);
 
-/// The moment a screen was built. Fine for formatting a date; not for
-/// deciding whether a workout is still going — read [gymClockProvider] for
-/// that, or hold a ticking value.
-final gymNowProvider = Provider<DateTime>(
-  (ref) => ref.watch(gymClockProvider)(),
-);
-
 final gymOverviewControllerProvider =
     NotifierProvider<GymOverviewController, GymOverviewState>(
       GymOverviewController.new,
@@ -117,7 +110,15 @@ class GymOverviewController extends Notifier<GymOverviewState> {
     });
 
     Future<void>.microtask(() => load(allowCache: true));
-    return const GymOverviewState();
+    // The queue is restored as the app starts, usually before this tab is
+    // first opened, and listening only reports what changes from here on. A
+    // workout lost on the last launch has to be on screen without waiting for
+    // something else to happen to the queue.
+    final sync = ref.read(gymSyncEngineProvider);
+    return GymOverviewState(
+      pendingWrites: sync.pending,
+      discarded: sync.discarded,
+    );
   }
 
   Future<void> load({bool refresh = false, bool allowCache = false}) async {
@@ -168,9 +169,22 @@ class GymOverviewController extends Notifier<GymOverviewState> {
         isRefreshing: false,
         clearError: true,
       );
-    } on Object {
+    } on Object catch (error) {
       if (!ref.mounted || generation != _generation) return;
-      state = state.copyWith(isRefreshing: false);
+      final overview = state.overview;
+      // Except on a phone that holds nothing yet. "Your workouts will collect
+      // here" over years of them is not a quiet failure, it is a wrong answer.
+      final empty =
+          overview == null ||
+          overview.sessions.isEmpty &&
+              overview.exercises.isEmpty &&
+              overview.locations.isEmpty;
+      state = state.copyWith(
+        isRefreshing: false,
+        error: empty
+            ? describeNetworkFailure(error, whileDoing: 'loading gym data')
+            : null,
+      );
     }
     // After the pull, so a workout left open on another device is judged on
     // the last edit that device actually made rather than on this one's copy.
@@ -182,6 +196,21 @@ class GymOverviewController extends Notifier<GymOverviewState> {
       ref.read(gymSyncEngineProvider.notifier).acknowledgeDiscarded();
 
   Future<void> refresh() async {
+    // What this device already knows goes up first. Leaving a workout ends
+    // here, and with no signal the send below takes a full timeout to give
+    // up — long enough to be offered the workout that was just finished.
+    if (ref.read(localFirstGymRepositoryProvider) != null) {
+      final generation = _generation;
+      try {
+        final overview = await _repository.loadOverview();
+        if (!ref.mounted) return;
+        if (generation == _generation) {
+          state = state.copyWith(overview: overview, isLoading: false);
+        }
+      } on Object {
+        // The load below reads the same rows and reports it.
+      }
+    }
     // One gesture, one meaning: catch up with the server. Sending first means
     // the reload that follows cannot overwrite local work with an older copy.
     await ref.read(gymSyncEngineProvider.notifier).sync();
@@ -200,29 +229,36 @@ class GymOverviewController extends Notifier<GymOverviewState> {
   /// looks at the Gym tab.
   Future<void> closeIdleSessions() async {
     if (!ref.mounted) return;
-    final stale = state.idleSessions(ref.read(gymClockProvider)()).toList();
+    final now = ref.read(gymClockProvider)();
+    final stale = state.idleSessions(now).toList();
     if (stale.isEmpty) return;
-    for (final session in stale) {
+    final checked = <String, GymSession>{};
+    for (final listed in stale) {
       try {
-        await _repository.endSession(session.id, session.updatedAt);
+        // Read again rather than taken from the list. The list is only
+        // refreshed by a round trip, so with no signal it does not know about
+        // the sets being entered on the screen on top of it — and closing on
+        // its word would end a workout in the middle, hours in the past.
+        final session = await _repository.loadSession(listed.id);
+        if (!session.isFinished && session.idleAt(now)) {
+          await _repository.endSession(session.id, session.updatedAt);
+          checked[session.id] = session.copyWith(endedAt: session.updatedAt);
+        } else {
+          checked[session.id] = session;
+        }
       } on Object {
         // Nothing was asked for, so there is nothing to report. The next read
         // finds the workout still open and tries again.
-        return;
       }
       if (!ref.mounted) return;
     }
     final overview = state.overview;
-    if (overview == null) return;
-    final closed = {for (final session in stale) session.id};
+    if (overview == null || checked.isEmpty) return;
     state = state.copyWith(
       overview: overview.copyWith(
         sessions: [
           for (final session in overview.sessions)
-            if (closed.contains(session.id))
-              session.copyWith(endedAt: session.updatedAt)
-            else
-              session,
+            checked[session.id] ?? session,
         ],
       ),
     );
@@ -312,7 +348,8 @@ class GymOverviewController extends Notifier<GymOverviewState> {
       state = state.copyWith(
         overview: overview.copyWith(
           sessions: remaining,
-          totalSessions: overview.totalSessions -
+          totalSessions:
+              overview.totalSessions -
               (overview.sessions.length - remaining.length),
         ),
       );
@@ -445,7 +482,10 @@ class GymOverviewController extends Notifier<GymOverviewState> {
         state = state.copyWith(
           overview: overview.copyWith(
             locations: known
-                ? overview.locations
+                ? [
+                    for (final item in overview.locations)
+                      if (item.id == location.id) location else item,
+                  ]
                 : [...overview.locations, location],
           ),
           clearError: true,
@@ -469,6 +509,20 @@ class GymOverviewController extends Notifier<GymOverviewState> {
     int? colorValue,
     bool? archived,
   }) async {
+    // A gym is identified by its code, so two cannot share one. The server
+    // answers this with a fault rather than a refusal, which would be retried
+    // for ever with every workout waiting behind it.
+    for (final other in state.overview?.locations ?? const <GymLocation>[]) {
+      if (code == null ||
+          other.id == id ||
+          other.code.toLowerCase() != code.toLowerCase()) {
+        continue;
+      }
+      state = state.copyWith(
+        error: '${other.name} already uses the code ${other.code}.',
+      );
+      return false;
+    }
     try {
       final location = await _repository.updateLocation(
         id: id,

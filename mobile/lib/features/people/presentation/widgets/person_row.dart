@@ -3,6 +3,14 @@ import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/money/presentation/widgets/person_avatar.dart';
 import 'package:luqa/features/people/domain/person.dart';
 
+/// Rows on one surface, a rule between each — the same on every lens.
+List<Widget> dividedRows(Iterable<Widget> rows) => [
+  for (final (index, row) in rows.indexed) ...[
+    if (index > 0) const Divider(height: 1),
+    row,
+  ],
+];
+
 /// One person, as a row on a continuous surface.
 ///
 /// A card per person would turn thirty-eight friends into thirty-eight
@@ -59,7 +67,9 @@ class PersonRow extends StatelessWidget {
                     const SizedBox(height: LuqaSpacing.xxs),
                     Text(
                       supporting,
-                      maxLines: 1,
+                      // Two, so a reason survives large text on a narrow
+                      // phone instead of being cut to its first word.
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,

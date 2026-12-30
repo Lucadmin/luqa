@@ -85,24 +85,21 @@ void main() {
   test('people who know each other end up nearer than people who do not', () {
     final simulation = _twoClusters()..warmUp(400);
 
-    final withinOne = _meanDistance(simulation, [
-      'a1',
-      'a2',
-      'a3',
-      'a4',
-    ], const ['a1', 'a2', 'a3', 'a4']);
-    final withinTwo = _meanDistance(simulation, [
-      'b1',
-      'b2',
-      'b3',
-      'b4',
-    ], const ['b1', 'b2', 'b3', 'b4']);
-    final between = _meanDistance(simulation, [
-      'a1',
-      'a2',
-      'a3',
-      'a4',
-    ], const ['b1', 'b2', 'b3', 'b4']);
+    final withinOne = _meanDistance(
+      simulation,
+      ['a1', 'a2', 'a3', 'a4'],
+      const ['a1', 'a2', 'a3', 'a4'],
+    );
+    final withinTwo = _meanDistance(
+      simulation,
+      ['b1', 'b2', 'b3', 'b4'],
+      const ['b1', 'b2', 'b3', 'b4'],
+    );
+    final between = _meanDistance(
+      simulation,
+      ['a1', 'a2', 'a3', 'a4'],
+      const ['b1', 'b2', 'b3', 'b4'],
+    );
 
     // The whole point of the rework: the two groups have to read as two
     // groups. A ring layout scores 1.0 here.
@@ -161,8 +158,7 @@ void main() {
   });
 
   test('the graph stays inside the canvas it was given', () {
-    final simulation = _twoClusters(canvas: const Size(600, 600))
-      ..warmUp(400);
+    final simulation = _twoClusters(canvas: const Size(600, 600))..warmUp(400);
     final occupied = simulation.occupied;
 
     expect(occupied.left, greaterThanOrEqualTo(0));

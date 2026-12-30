@@ -53,11 +53,12 @@ api.HealthSampleImport? scalarSample(
 /// The list is empty until a scalar metric is enabled — which also needs its
 /// Health Connect permission declared in AndroidManifest.xml, since Play Console
 /// reviews every health permission an app asks for.
-const List<HealthMetricDescriptor> enabledHealthMetrics = <HealthMetricDescriptor>[
-  // Example, once android.permission.health.READ_STEPS is declared:
-  // HealthMetricDescriptor(
-  //   metric: api.HealthMetricType.STEPS,
-  //   types: [HealthDataType.STEPS],
-  //   convert: (point) => scalarSample(api.HealthMetricType.STEPS, point),
-  // ),
-];
+const List<HealthMetricDescriptor> enabledHealthMetrics =
+    <HealthMetricDescriptor>[
+      // Example, once android.permission.health.READ_STEPS is declared:
+      // HealthMetricDescriptor(
+      //   metric: api.HealthMetricType.STEPS,
+      //   types: [HealthDataType.STEPS],
+      //   convert: (point) => scalarSample(api.HealthMetricType.STEPS, point),
+      // ),
+    ];

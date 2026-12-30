@@ -1,19 +1,24 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:luqa/design_system/luqa_section_header.dart';
 import 'package:luqa/design_system/luqa_tokens.dart';
 import 'package:luqa/features/money/application/money_controller.dart';
 import 'package:luqa/features/money/presentation/money_formatters.dart';
 import 'package:luqa/features/money/presentation/widgets/person_avatar.dart';
 import 'package:luqa/features/people/application/people_controller.dart';
 import 'package:luqa/features/people/application/shared_time_provider.dart';
+import 'package:luqa/features/people/domain/calendar_days.dart';
 import 'package:luqa/features/people/domain/people_math.dart';
 import 'package:luqa/features/people/domain/person.dart';
-import 'package:luqa/features/people/presentation/person_editor_sheet.dart';
+import 'package:luqa/features/people/presentation/connections_screen.dart';
+import 'package:luqa/features/people/presentation/people_screen.dart'
+    show describeSince;
 import 'package:luqa/features/people/presentation/widgets/city_picker_sheet.dart';
+import 'package:luqa/features/people/presentation/widgets/note_sheet.dart';
 import 'package:luqa/features/people/presentation/widgets/person_field_sheets.dart';
 
-/// One person, and everything about them.
+/// One person: who they are, then what there is to remember about them.
 ///
 /// The money ledger stays where it is and is linked to rather than reproduced:
 /// this screen is the relationship, and a balance is one fact about it.
@@ -23,15 +28,49 @@ import 'package:luqa/features/people/presentation/widgets/person_field_sheets.da
 /// cities and closeness were edited on the page itself — two surfaces, one
 /// person, and no way to tell which one owned what. Now every fact is changed
 /// on the row that shows it.
-class PersonScreen extends ConsumerWidget {
+///
+/// Ordered by how often each part is read: what matters today, what was
+/// written down, and only then the facts that rarely change.
+class PersonScreen extends ConsumerStatefulWidget {
   const PersonScreen({required this.personId, super.key});
 
   final String personId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<PersonScreen> createState() => _PersonScreenState();
+}
+
+class _PersonScreenState extends ConsumerState<PersonScreen> {
+  final _identityKey = GlobalKey();
+  double _identityHeight = double.infinity;
+
+  /// The app bar takes over the name only once the page has scrolled its own
+  /// copy of it away, so it is never on screen twice.
+  bool _nameGone = false;
+
+  bool _onScroll(ScrollNotification notification) {
+    // The gift field scrolls too, and is not the page.
+    if (notification.depth != 0) return false;
+    final gone = notification.metrics.pixels >= _identityHeight;
+    if (gone != _nameGone) setState(() => _nameGone = gone);
+    return false;
+  }
+
+  /// Read between frames, never while scrolling: by then the lazy list may be
+  /// in the middle of letting the block go.
+  void _measureIdentity() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final box = _identityKey.currentContext?.findRenderObject();
+      if (box is RenderBox && box.hasSize) _identityHeight = box.size.height;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _measureIdentity();
     final state = ref.watch(peopleControllerProvider);
-    final person = state.byId(personId);
+    final person = state.byId(widget.personId);
 
     if (person == null) {
       return Scaffold(
@@ -55,7 +94,7 @@ class PersonScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(person.displayName),
+        title: _nameGone ? Text(person.displayName) : null,
         actions: [
           PopupMenuButton<String>(
             key: const ValueKey('person-menu'),
@@ -65,7 +104,7 @@ class PersonScreen extends ConsumerWidget {
                 person.id,
                 archived: !person.archived,
               ),
-              _ => _confirmDelete(context, controller, person),
+              _ => _confirmDelete(person),
             },
             itemBuilder: (context) => [
               PopupMenuItem(
@@ -85,47 +124,86 @@ class PersonScreen extends ConsumerWidget {
           ),
         ],
       ),
-      body: ListView(
-        key: const ValueKey('person-scroll'),
-        padding: EdgeInsets.fromLTRB(
-          LuqaSpacing.lg,
-          LuqaSpacing.sm,
-          LuqaSpacing.lg,
-          LuqaSpacing.section + MediaQuery.paddingOf(context).bottom,
-        ),
-        children: [
-          _Identity(person: person),
-          const SizedBox(height: LuqaSpacing.xl),
-          _Focus(
-            person: person,
-            now: now,
-            lastSeen: ref.watch(lastSeenProvider)(person),
+      body: NotificationListener<ScrollNotification>(
+        onNotification: _onScroll,
+        child: ListView(
+          key: const ValueKey('person-scroll'),
+          padding: EdgeInsets.fromLTRB(
+            LuqaSpacing.lg,
+            0,
+            LuqaSpacing.lg,
+            LuqaSpacing.section + MediaQuery.paddingOf(context).bottom,
           ),
-          const SizedBox(height: LuqaSpacing.xl),
-          _Facts(person: person),
-          _Balance(personId: person.id),
-          const SizedBox(height: LuqaSpacing.section),
-          _Together(person: person, now: now),
-          const SizedBox(height: LuqaSpacing.section),
-          _Notes(person: person),
-          const SizedBox(height: LuqaSpacing.section),
-          _Gifts(person: person),
-          const SizedBox(height: LuqaSpacing.section),
-          _Places(person: person),
-          const SizedBox(height: LuqaSpacing.section),
-          _Details(person: person),
-        ],
+          children: [
+            _Identity(key: _identityKey, person: person),
+            const SizedBox(height: LuqaSpacing.lg),
+            _Now(
+              person: person,
+              now: now,
+              lastSeen: ref.watch(lastSeenProvider)(person),
+              onSeenToday: () => _seenToday(person, now),
+              onBirthday: () => editBirthday(context, ref, person),
+              onLastSeen: () => showLastSeenSheet(context, ref, person),
+            ),
+            // Only when there is one, and then near the top: it is the other
+            // thing that is true right now.
+            _Balance(personId: person.id),
+            const SizedBox(height: LuqaSpacing.lg),
+            _Notes(person: person),
+            const SizedBox(height: LuqaSpacing.lg),
+            _Gifts(person: person),
+            const SizedBox(height: LuqaSpacing.lg),
+            PersonConnectionsSection(person: person),
+            const SizedBox(height: LuqaSpacing.lg),
+            _Facts(person: person),
+            _Together(person: person, now: now),
+            const SizedBox(height: LuqaSpacing.lg),
+            _Details(person: person),
+          ],
+        ),
       ),
     );
   }
 
+  /// One tap, so one tap takes it back.
+  Future<void> _seenToday(Person person, DateTime now) async {
+    final controller = ref.read(peopleControllerProvider.notifier);
+    final messenger = ScaffoldMessenger.of(context);
+    final before = person.lastSeenAt;
+    final ok = await controller.markSeen(person.id, now);
+    if (!mounted) return;
+    if (!ok) {
+      _sayWhy();
+      return;
+    }
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('Marked as seen today'),
+          persist: false,
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () => controller.setLastSeen(person.id, before),
+          ),
+        ),
+      );
+  }
+
+  /// The controller keeps the reason for the roster; somebody standing on
+  /// this page has to be told here.
+  void _sayWhy() {
+    final error = ref.read(peopleControllerProvider).error;
+    if (error == null) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(error)));
+  }
+
   /// Deleting takes the money history with it, so it asks. Archiving does not,
   /// which is why it is the one that happens without a dialog.
-  Future<void> _confirmDelete(
-    BuildContext context,
-    PeopleController controller,
-    Person person,
-  ) async {
+  Future<void> _confirmDelete(Person person) async {
+    final controller = ref.read(peopleControllerProvider.notifier);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -150,85 +228,96 @@ class PersonScreen extends ConsumerWidget {
         ],
       ),
     );
-    if (confirmed != true || !context.mounted) return;
-    await controller.deletePerson(person.id);
-    if (context.mounted) context.pop();
+    if (confirmed != true || !mounted) return;
+    final ok = await controller.deletePerson(person.id);
+    if (!mounted) return;
+    // Leaving a page after a delete that did not happen reads as one that did.
+    if (ok) {
+      context.pop();
+    } else {
+      _sayWhy();
+    }
   }
 }
 
 /// Who they are, and the way to change it: the block that shows the name is
 /// the block that renames them.
 class _Identity extends ConsumerWidget {
-  const _Identity({required this.person});
+  const _Identity({required this.person, super.key});
 
   final Person person;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final place = person.primaryPlace;
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final nickname = person.nickname?.trim() ?? '';
+    // The contact-book name still shows when a nickname is doing the talking,
+    // so the page is recognisable against a phone's contacts.
+    final about = [
+      if (nickname.isNotEmpty) person.name,
+      ?person.primaryPlace?.shortLocation,
+    ];
 
     return InkWell(
       key: const ValueKey('person-identity'),
-      onTap: () => showIdentitySheet(context, ref, person),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          PersonAvatar(
-            name: person.name,
-            colorValue: person.colorValue,
-            emoji: person.emoji,
-            size: 56,
-            dimmed: person.archived,
-          ),
-          const SizedBox(width: LuqaSpacing.lg),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(person.displayName, style: theme.textTheme.headlineSmall),
-                // The contact-book name still shows when a nickname is doing the
-                // talking, so the row is recognisable against a phone's contacts.
-                if (person.nickname != null &&
-                    person.nickname!.trim().isNotEmpty) ...[
-                  const SizedBox(height: LuqaSpacing.xxs),
-                  Text(
-                    person.name,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-                if (place != null) ...[
-                  const SizedBox(height: LuqaSpacing.xs),
-                  Text(
-                    place.shortLocation,
-                    style: theme.textTheme.bodyLarge?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ],
+      onTap: () => showIdentitySheet(context, person),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.sm),
+        child: Row(
+          children: [
+            PersonAvatar(
+              name: person.name,
+              colorValue: person.colorValue,
+              emoji: person.emoji,
+              size: 56,
+              dimmed: person.archived,
             ),
-          ),
-          Icon(
-            Icons.chevron_right_rounded,
-            size: 20,
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ],
+            const SizedBox(width: LuqaSpacing.lg),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      person.displayName,
+                      style: theme.textTheme.titleLarge,
+                    ),
+                  ),
+                  if (about.isNotEmpty) ...[
+                    const SizedBox(height: LuqaSpacing.xxs),
+                    // One per line: a long name and a city side by side is a
+                    // sentence nobody can scan.
+                    for (final line in about)
+                      Text(
+                        line,
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          color: muted,
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, size: 20, color: muted),
+          ],
+        ),
       ),
     );
   }
 }
 
-/// The one line at display size: the birthday when it is close, otherwise how
-/// long it has been.
-class _Focus extends StatelessWidget {
-  const _Focus({
+/// The one line about now — the birthday when it is close, otherwise how long
+/// it has been — and the one thing most often done about it.
+class _Now extends StatelessWidget {
+  const _Now({
     required this.person,
     required this.now,
     required this.lastSeen,
+    required this.onSeenToday,
+    required this.onBirthday,
+    required this.onLastSeen,
   });
 
   final Person person;
@@ -237,98 +326,84 @@ class _Focus extends StatelessWidget {
   /// The newest of the typed date, a tagged block of time, and a shared bill.
   final DateTime? lastSeen;
 
+  final VoidCallback onSeenToday;
+  final VoidCallback onBirthday;
+  final VoidCallback onLastSeen;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final muted = theme.colorScheme.onSurfaceVariant;
     final birthday = person.birthday;
     final days = birthday?.daysUntil(now);
-
-    if (birthday != null && days != null && days <= 30) {
-      final age = birthday.ageOnNext(now);
-      return _FocusLine(
-        label: days == 0 ? 'Birthday today' : 'Birthday',
-        value: describeCountdown(days),
-        supporting: age == null ? formatBirthday(birthday) : 'Turns $age',
-        valueKey: const ValueKey('person-focus-birthday'),
-      );
-    }
-
     final seen = lastSeen;
-    if (seen != null) {
-      final elapsed = DateTime(
-        now.year,
-        now.month,
-        now.day,
-      ).difference(DateTime(seen.year, seen.month, seen.day)).inDays;
-      return _FocusLine(
-        label: 'Last seen',
-        value: describeElapsed(elapsed),
-        supporting: person.cadenceDays == null
-            ? null
-            : 'Aiming for ${describeCadenceSetting(person.cadenceDays).toLowerCase()}',
-        valueKey: const ValueKey('person-focus-seen'),
-      );
-    }
+    final since = seen == null ? null : calendarDaysBetween(seen, now);
 
-    if (birthday != null) {
-      return _FocusLine(
-        label: 'Birthday',
-        value: formatBirthday(birthday),
-        supporting: describeCountdown(days!),
-        valueKey: const ValueKey('person-focus-birthday'),
-      );
-    }
+    final (key, line) = switch ((days, since)) {
+      (final int days, _) when days <= 30 => (
+        'person-focus-birthday',
+        [
+          days == 0 ? 'Birthday today' : 'Birthday ${describeCountdown(days)}',
+          if (birthday!.ageOnNext(now) case final age?) 'turns $age',
+        ].join(', '),
+      ),
+      (_, final int since) => (
+        'person-focus-seen',
+        'Last seen ${describeSince(since)}',
+      ),
+      (final int days, _) => (
+        'person-focus-birthday',
+        'Birthday ${describeCountdown(days)}',
+      ),
+      _ => ('person-focus-none', 'No catch-up recorded'),
+    };
 
-    return Text(
-      'Nothing on the record yet.',
-      style: theme.textTheme.bodyLarge?.copyWith(color: muted),
-    );
-  }
-}
-
-class _FocusLine extends StatelessWidget {
-  const _FocusLine({
-    required this.label,
-    required this.value,
-    required this.supporting,
-    required this.valueKey,
-  });
-
-  final String label;
-  final String value;
-  final String? supporting;
-  final Key valueKey;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = theme.colorScheme.onSurfaceVariant;
-    return Column(
-      key: valueKey,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: theme.textTheme.labelMedium?.copyWith(color: muted)),
-        const SizedBox(height: LuqaSpacing.sm),
-        Text(value, style: theme.textTheme.displaySmall),
-        if (supporting != null) ...[
-          const SizedBox(height: LuqaSpacing.sm),
-          Text(
-            supporting!,
-            style: theme.textTheme.bodyLarge?.copyWith(color: muted),
+    return SizedBox(
+      width: double.infinity,
+      // Wraps, so large text puts the button under the line rather than
+      // squeezing the line into a column beside it.
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: LuqaSpacing.md,
+        runSpacing: LuqaSpacing.sm,
+        children: [
+          // The line is also the way to change what it says, so correcting it
+          // does not mean scrolling down to the row that states it.
+          InkWell(
+            key: ValueKey(key),
+            onTap: key == 'person-focus-birthday' ? onBirthday : onLastSeen,
+            borderRadius: BorderRadius.circular(LuqaRadii.compact),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Align(
+                widthFactor: 1,
+                heightFactor: 1,
+                alignment: Alignment.centerLeft,
+                child: Text(line, style: theme.textTheme.titleMedium),
+              ),
+            ),
           ),
+          if (since == null || since > 0)
+            // Outlined: it is offered on every visit, and must not outweigh
+            // who the page is about.
+            OutlinedButton.icon(
+              key: const ValueKey('person-seen-today'),
+              onPressed: onSeenToday,
+              icon: const Icon(Icons.check_rounded, size: 18),
+              label: const Text('Seen today'),
+            ),
         ],
-      ],
+      ),
     );
   }
 }
 
-/// The four facts that decide how this person shows up everywhere else, each
-/// edited on the row that states it.
+/// The facts that decide how this person shows up everywhere else, each edited
+/// on the row that states it.
 ///
-/// Last seen is the one this screen is really for. It used to be a button that
-/// could only say "today", which meant a catch-up remembered on the way home
-/// was unrecordable — the commonest way to use the feature at all.
+/// Last seen is the one that matters most. It used to be a button that could
+/// only say "today", which meant a catch-up remembered on the way home was
+/// unrecordable — the commonest way to use the feature at all.
 class _Facts extends ConsumerWidget {
   const _Facts({required this.person});
 
@@ -338,32 +413,56 @@ class _Facts extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final now = ref.watch(peopleNowProvider);
     final seen = ref.watch(lastSeenProvider)(person);
+    final controller = ref.read(peopleControllerProvider.notifier);
 
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        const LuqaSectionHeader('About'),
         _FactRow(
-          valueKey: const ValueKey('person-last-seen'),
+          key: const ValueKey('person-last-seen'),
           label: 'Last seen',
           value: seen == null ? 'Not recorded' : _describeSeen(seen, now),
           onTap: () => showLastSeenSheet(context, ref, person),
         ),
         _FactRow(
-          valueKey: const ValueKey('person-birthday-row'),
+          key: const ValueKey('person-birthday-row'),
           label: 'Birthday',
           value: describeBirthdaySetting(person.birthday),
           onTap: () => editBirthday(context, ref, person),
         ),
         _FactRow(
-          valueKey: const ValueKey('person-cadence-row'),
+          key: const ValueKey('person-cadence-row'),
           label: 'Stay in touch',
           value: describeCadenceSetting(person.cadenceDays),
           onTap: () => showCadenceSheet(context, ref, person),
         ),
         _FactRow(
-          valueKey: const ValueKey('person-closeness-row'),
+          key: const ValueKey('person-closeness-row'),
           label: 'Closeness',
           value: person.closeness?.label ?? 'Not placed',
           onTap: () => showClosenessSheet(context, ref, person),
+        ),
+        for (final place in person.places)
+          _FactRow(
+            key: ValueKey('place-${place.id}'),
+            label: place.label,
+            value: place.shortLocation,
+            // Which one is the main one only means something with two.
+            mark: place.isPrimary && person.places.length > 1
+                ? Icons.location_on_rounded
+                : null,
+            trailing: IconButton(
+              tooltip: 'Remove place',
+              onPressed: () => controller.removePlace(person.id, place.id),
+              icon: const Icon(Icons.close_rounded),
+            ),
+          ),
+        _FactRow(
+          key: const ValueKey('person-add-place'),
+          label: person.places.isEmpty ? 'City' : '',
+          value: 'Add a city',
+          onTap: () => showCityPickerSheet(context, person),
         ),
       ],
     );
@@ -371,53 +470,88 @@ class _Facts extends ConsumerWidget {
 
   /// "Today", or elapsed time in the words somebody would use for it.
   String _describeSeen(DateTime seen, DateTime now) {
-    final days = DateTime(
-      now.year,
-      now.month,
-      now.day,
-    ).difference(DateTime(seen.year, seen.month, seen.day)).inDays;
-    final elapsed = describeElapsed(days);
+    final elapsed = describeElapsed(calendarDaysBetween(seen, now));
     // The same words the roster uses, starting a row rather than a sentence.
     return elapsed[0].toUpperCase() + elapsed.substring(1);
   }
 }
 
-/// A label, its current answer, and the fact that tapping changes it.
+/// A label, its current answer, and — when tapping changes it — the fact.
 class _FactRow extends StatelessWidget {
   const _FactRow({
-    required this.valueKey,
     required this.label,
     required this.value,
-    required this.onTap,
+    this.onTap,
+    this.mark,
+    this.trailing,
+    super.key,
   });
 
-  final Key valueKey;
   final String label;
   final String value;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
+
+  /// A small sign after the value.
+  final IconData? mark;
+
+  /// In place of the chevron.
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final muted = theme.colorScheme.onSurfaceVariant;
-
-    return InkWell(
-      key: valueKey,
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.md),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 130,
-              child: Text(
-                label,
-                style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+    // Beside each other while there is room, the label above once large text
+    // would leave the value a column two words wide.
+    final stacked = MediaQuery.textScalerOf(context).scale(1) > 1.3;
+    final name = Text(
+      label,
+      style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+    );
+    final answer = Text.rich(
+      TextSpan(
+        text: value,
+        children: [
+          if (mark != null)
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: const EdgeInsets.only(left: LuqaSpacing.xs),
+                child: Icon(
+                  mark,
+                  size: 16,
+                  color: muted,
+                  semanticLabel: 'main city',
+                ),
               ),
             ),
-            Expanded(child: Text(value, style: theme.textTheme.bodyLarge)),
-            Icon(Icons.chevron_right_rounded, size: 20, color: muted),
-          ],
+        ],
+      ),
+      style: theme.textTheme.bodyLarge,
+    );
+
+    return InkWell(
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.xs),
+          child: Row(
+            children: [
+              if (!stacked) SizedBox(width: 120, child: name),
+              Expanded(
+                child: stacked
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [if (label.isNotEmpty) name, answer],
+                      )
+                    : answer,
+              ),
+              ?trailing,
+              if (trailing == null && onTap != null)
+                Icon(Icons.chevron_right_rounded, size: 20, color: muted),
+            ],
+          ),
         ),
       ),
     );
@@ -446,8 +580,8 @@ class _Balance extends ConsumerWidget {
     return InkWell(
       key: const ValueKey('person-balance'),
       onTap: () => context.push('/money/people/$personId'),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.md),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
         child: Row(
           children: [
             Expanded(
@@ -466,6 +600,7 @@ class _Balance extends ConsumerWidget {
             const SizedBox(width: LuqaSpacing.sm),
             Icon(
               Icons.chevron_right_rounded,
+              size: 20,
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ],
@@ -498,48 +633,48 @@ class _Together extends ConsumerWidget {
       (total, entry) => total + entry.duration,
     );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _SectionHeading(title: 'Together'),
-        if (hours > Duration.zero)
-          Text(
-            '${_hours(hours)} in ${now.year}',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
+    return Padding(
+      padding: const EdgeInsets.only(top: LuqaSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          LuqaSectionHeader(
+            'Together',
+            detail: hours > Duration.zero
+                ? '${_hours(hours)} in ${now.year}'
+                : null,
           ),
-        const SizedBox(height: LuqaSpacing.sm),
-        // A handful, newest first. The whole history belongs on the timeline,
-        // which is where it already is.
-        for (final entry in entries.take(6))
-          Padding(
-            key: ValueKey('together-${entry.id}'),
-            padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.xs),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    entry.description.trim().isEmpty
-                        ? 'Untitled'
-                        : entry.description.trim(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyLarge,
+          // A handful, newest first. The whole history belongs on the
+          // timeline, which is where it already is.
+          for (final entry in entries.take(6))
+            Padding(
+              key: ValueKey('together-${entry.id}'),
+              padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.xs),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      entry.description.trim().isEmpty
+                          ? 'Untitled'
+                          : entry.description.trim(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyLarge,
+                    ),
                   ),
-                ),
-                const SizedBox(width: LuqaSpacing.md),
-                Text(
-                  _day(entry.start),
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                  const SizedBox(width: LuqaSpacing.md),
+                  Text(
+                    _day(entry.start),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -555,86 +690,70 @@ class _Together extends ConsumerWidget {
       '${value.month.toString().padLeft(2, '0')}.';
 }
 
-class _Notes extends ConsumerStatefulWidget {
+class _Notes extends ConsumerWidget {
   const _Notes({required this.person});
 
   final Person person;
 
   @override
-  ConsumerState<_Notes> createState() => _NotesState();
-}
-
-class _NotesState extends ConsumerState<_Notes> {
-  final _controller = TextEditingController();
-  bool _saving = false;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  Future<void> _add() async {
-    final body = _controller.text.trim();
-    if (body.isEmpty || _saving) return;
-    setState(() => _saving = true);
-    final ok = await ref
-        .read(peopleControllerProvider.notifier)
-        .addNote(widget.person.id, body: body);
-    if (!mounted) return;
-    if (ok) _controller.clear();
-    setState(() => _saving = false);
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final controller = ref.read(peopleControllerProvider.notifier);
-    final notes = widget.person.orderedNotes;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _SectionHeading(title: 'Notes'),
-        if (notes.isEmpty)
-          Text(
-            'Nothing written down. The useful ones are the standing facts — '
-            'the allergy, the kids’ names, what they are in the middle of.',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        for (final note in notes)
+        // On the heading, so writing something down does not mean scrolling
+        // past everything already written.
+        LuqaSectionHeader(
+          'Notes',
+          actionLabel: 'Add note',
+          onAction: () => showNoteSheet(context, person.id),
+        ),
+        for (final note in person.orderedNotes)
           Padding(
             key: ValueKey('note-${note.id}'),
-            padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.sm),
+            padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.xs),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (note.pinned)
-                  Padding(
-                    padding: const EdgeInsets.only(
-                      top: LuqaSpacing.xs,
-                      right: LuqaSpacing.sm,
-                    ),
-                    child: Icon(
-                      Icons.push_pin_rounded,
-                      size: 15,
-                      color: theme.colorScheme.onSurfaceVariant,
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: LuqaSpacing.md),
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          if (note.pinned)
+                            WidgetSpan(
+                              alignment: PlaceholderAlignment.middle,
+                              child: Padding(
+                                padding: const EdgeInsets.only(
+                                  right: LuqaSpacing.sm,
+                                ),
+                                child: Icon(
+                                  Icons.push_pin_rounded,
+                                  size: 15,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                  semanticLabel: 'Pinned',
+                                ),
+                              ),
+                            ),
+                          TextSpan(text: note.body),
+                        ],
+                      ),
+                      style: theme.textTheme.bodyLarge,
                     ),
                   ),
-                Expanded(
-                  child: Text(note.body, style: theme.textTheme.bodyLarge),
                 ),
                 PopupMenuButton<String>(
                   tooltip: 'Note options',
                   onSelected: (action) => switch (action) {
                     'pin' => controller.setNotePinned(
-                      widget.person.id,
+                      person.id,
                       noteId: note.id,
                       pinned: !note.pinned,
                     ),
-                    _ => controller.removeNote(widget.person.id, note.id),
+                    _ => controller.removeNote(person.id, note.id),
                   },
                   itemBuilder: (context) => [
                     PopupMenuItem(
@@ -653,24 +772,6 @@ class _NotesState extends ConsumerState<_Notes> {
               ],
             ),
           ),
-        const SizedBox(height: LuqaSpacing.md),
-        TextField(
-          key: const ValueKey('person-note-field'),
-          controller: _controller,
-          minLines: 1,
-          maxLines: 4,
-          textCapitalization: TextCapitalization.sentences,
-          decoration: InputDecoration(
-            hintText: 'Add a note',
-            suffixIcon: IconButton(
-              key: const ValueKey('person-note-add'),
-              tooltip: 'Save note',
-              onPressed: _saving ? null : _add,
-              icon: const Icon(Icons.arrow_upward_rounded),
-            ),
-          ),
-          onSubmitted: (_) => _add(),
-        ),
       ],
     );
   }
@@ -685,8 +786,20 @@ class _Gifts extends ConsumerStatefulWidget {
   ConsumerState<_Gifts> createState() => _GiftsState();
 }
 
-class _GiftsState extends ConsumerState<_Gifts> {
+class _GiftsState extends ConsumerState<_Gifts>
+    with AutomaticKeepAliveClientMixin {
   final _controller = TextEditingController();
+
+  /// The page is a lazy list, which throws away what scrolls far enough off.
+  /// Something half written must not go with it.
+  @override
+  bool get wantKeepAlive => _controller.text.isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(updateKeepAlive);
+  }
 
   @override
   void dispose() {
@@ -706,6 +819,7 @@ class _GiftsState extends ConsumerState<_Gifts> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final theme = Theme.of(context);
     final controller = ref.read(peopleControllerProvider.notifier);
     final gifts = widget.person.gifts;
@@ -713,14 +827,7 @@ class _GiftsState extends ConsumerState<_Gifts> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _SectionHeading(title: 'Gift ideas'),
-        if (gifts.isEmpty)
-          Text(
-            'Anything caught here shows up when their birthday comes round.',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
+        const LuqaSectionHeader('Gift ideas'),
         for (final gift in gifts)
           Row(
             key: ValueKey('gift-${gift.id}'),
@@ -757,7 +864,7 @@ class _GiftsState extends ConsumerState<_Gifts> {
               ),
             ],
           ),
-        const SizedBox(height: LuqaSpacing.md),
+        const SizedBox(height: LuqaSpacing.xs),
         TextField(
           key: const ValueKey('person-gift-field'),
           controller: _controller,
@@ -778,142 +885,31 @@ class _GiftsState extends ConsumerState<_Gifts> {
   }
 }
 
-class _Places extends ConsumerWidget {
-  const _Places({required this.person});
-
-  final Person person;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final controller = ref.read(peopleControllerProvider.notifier);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _SectionHeading(title: 'Where they are'),
-        if (person.places.isEmpty)
-          Text(
-            'No city yet, so they will not turn up when you are travelling.',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        for (final place in person.places)
-          Padding(
-            key: ValueKey('place-${place.id}'),
-            padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.sm),
-            child: Row(
-              children: [
-                Icon(
-                  place.isPrimary
-                      ? Icons.location_on_rounded
-                      : Icons.location_on_outlined,
-                  size: 18,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: LuqaSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        place.shortLocation,
-                        style: theme.textTheme.bodyLarge,
-                      ),
-                      Text(
-                        place.label,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Remove place',
-                  onPressed: () => controller.removePlace(person.id, place.id),
-                  icon: const Icon(Icons.close_rounded),
-                ),
-              ],
-            ),
-          ),
-        const SizedBox(height: LuqaSpacing.sm),
-        TextButton.icon(
-          key: const ValueKey('person-add-place'),
-          onPressed: () => _addPlace(context, ref),
-          icon: const Icon(Icons.add_rounded),
-          label: const Text('Add a city'),
-        ),
-      ],
-    );
-  }
-
-  Future<void> _addPlace(BuildContext context, WidgetRef ref) async {
-    final choice = await showCityPickerSheet(
-      context,
-      // The first city is primary whether or not anybody asks, so there is
-      // nothing to offer until there is a second one.
-      canChoosePrimary: person.places.isNotEmpty,
-    );
-    if (choice == null || choice.name.trim().isEmpty) return;
-    await ref
-        .read(peopleControllerProvider.notifier)
-        .addPlace(
-          person.id,
-          label: choice.label,
-          city: choice.name,
-          chosen: choice.city,
-          isPrimary: choice.isPrimary,
-        );
-  }
-}
-
-class _Details extends ConsumerWidget {
+/// Only what this screen cannot change. A phone number comes from the contact
+/// book and a Google link is a state, not a setting.
+class _Details extends StatelessWidget {
   const _Details({required this.person});
 
   final Person person;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final muted = theme.colorScheme.onSurfaceVariant;
-
-    // Only what this screen cannot change. Birthday, cadence and closeness
-    // moved up into the rows that edit them; a phone number comes from the
-    // contact book and a Google link is a state, not a setting.
-    final rows = <(String, String)>[
-      for (final channel in person.channels)
-        (channel.label ?? _channelName(channel.kind), channel.value),
-      (
-        'Google Contacts',
-        // Said plainly either way: whether a row is linked decides what a
-        // future sync is allowed to touch, and guessing is worse than knowing.
-        person.isLinkedToGoogle ? 'Linked' : 'Not linked',
-      ),
-    ];
-
+  Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _SectionHeading(title: 'Details'),
-        for (final (label, value) in rows)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: LuqaSpacing.sm),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(
-                  width: 130,
-                  child: Text(
-                    label,
-                    style: theme.textTheme.bodyMedium?.copyWith(color: muted),
-                  ),
-                ),
-                Expanded(child: Text(value, style: theme.textTheme.bodyLarge)),
-              ],
-            ),
+        const LuqaSectionHeader('Details'),
+        for (final channel in person.channels)
+          _FactRow(
+            label: channel.label ?? _channelName(channel.kind),
+            value: channel.value,
           ),
+        _FactRow(
+          label: 'Google Contacts',
+          // Said plainly either way: whether a row is linked decides what a
+          // future sync is allowed to touch, and guessing is worse than
+          // knowing.
+          value: person.isLinkedToGoogle ? 'Linked' : 'Not linked',
+        ),
       ],
     );
   }
@@ -923,18 +919,4 @@ class _Details extends ConsumerWidget {
     ChannelKind.email => 'Email',
     ChannelKind.handle => 'Handle',
   };
-}
-
-class _SectionHeading extends StatelessWidget {
-  const _SectionHeading({required this.title});
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: LuqaSpacing.sm),
-      child: Text(title, style: Theme.of(context).textTheme.titleMedium),
-    );
-  }
 }

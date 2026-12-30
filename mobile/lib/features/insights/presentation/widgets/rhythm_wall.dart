@@ -29,7 +29,7 @@ class RhythmWall extends StatelessWidget {
     required this.selected,
     required this.onSelect,
     required this.now,
-    this.height = 236,
+    this.height = 264,
     super.key,
   });
 
@@ -39,11 +39,8 @@ class RhythmWall extends StatelessWidget {
   final DateTime now;
   final double height;
 
-  /// Hours worth naming on the axis. The day start itself is named in the
-  /// caption instead, where there is room to say what it means.
+  /// Hours worth naming on the axis.
   static const _markedHours = [6, 12, 18, 0];
-
-  static const _gutter = 26.0;
 
   @override
   Widget build(BuildContext context) {
@@ -51,6 +48,8 @@ class RhythmWall extends StatelessWidget {
     final palette = LuqaPalette.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final ink = theme.colorScheme.onSurface;
+    // Wide enough for two digits at whatever size the phone sets text.
+    final gutter = MediaQuery.textScalerOf(context).scale(16) + LuqaSpacing.md;
 
     // Wide columns can carry a rounded corner and their own date; hairline
     // ones cannot, and pretending otherwise turns a texture into mush.
@@ -69,13 +68,13 @@ class RhythmWall extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(
-                width: _gutter,
+                width: gutter,
                 height: height,
                 child: _HourGutter(
                   hours: _markedHours,
                   startHour: dayStartHour,
                   style: theme.textTheme.labelSmall?.copyWith(
-                    fontSize: 10,
+                    fontSize: 12,
                     color: theme.colorScheme.onSurfaceVariant,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
@@ -110,7 +109,7 @@ class RhythmWall extends StatelessWidget {
         ),
         const SizedBox(height: LuqaSpacing.sm),
         Padding(
-          padding: const EdgeInsets.only(left: _gutter),
+          padding: EdgeInsets.only(left: gutter),
           child: _Axis(days: days, gap: gap, selected: selected),
         ),
       ],
@@ -131,6 +130,8 @@ class _HourGutter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Centred on its rule at any text size.
+    final half = MediaQuery.textScalerOf(context).scale(12) / 2 + 1;
     return LayoutBuilder(
       builder: (context, constraints) => Stack(
         children: [
@@ -138,7 +139,7 @@ class _HourGutter extends StatelessWidget {
             Positioned(
               top:
                   ((hour - startHour + 24) % 24) / 24 * constraints.maxHeight -
-                  6,
+                  half,
               right: LuqaSpacing.sm,
               child: Text(hour.toString().padLeft(2, '0'), style: style),
             ),
@@ -362,38 +363,63 @@ class _Axis extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final muted = theme.colorScheme.onSurfaceVariant;
-    final perColumn = days.length <= 7;
+    final scaler = MediaQuery.textScalerOf(context);
+
+    if (days.length <= 7) {
+      return ExcludeSemantics(
+        child: Row(
+          children: [
+            for (var index = 0; index < days.length; index++) ...[
+              if (index > 0) SizedBox(width: gap),
+              Expanded(
+                child: _DayTick(
+                  day: days[index],
+                  selected: days[index].day == selected,
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    // Dates sit over the weeks they begin and are spaced out as far as their
+    // own width needs: a column a few pixels wide cannot hold one.
+    final style = theme.textTheme.labelSmall?.copyWith(
+      fontSize: 12,
+      color: theme.colorScheme.onSurfaceVariant,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final widest = TextPainter(
+      text: TextSpan(text: '30 Sep', style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+    )..layout();
+    final labelWidth = widest.width;
+    final labelHeight = widest.height;
+    widest.dispose();
 
     return ExcludeSemantics(
-      child: Row(
-        children: [
-          for (var index = 0; index < days.length; index++) ...[
-            if (index > 0) SizedBox(width: gap),
-            Expanded(
-              child: perColumn
-                  ? _DayTick(
-                      day: days[index],
-                      selected: days[index].day == selected,
-                    )
-                  // Every seventh column carries the date its week begins on;
-                  // the rest carry nothing, which is what keeps a quarter of a
-                  // year readable at all.
-                  : index % 7 != 0
-                  ? const SizedBox.shrink()
-                  : Text(
-                      shortDate(days[index].day),
-                      maxLines: 1,
-                      overflow: TextOverflow.clip,
-                      softWrap: false,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        fontSize: 10,
-                        color: muted,
-                      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final weeks = days.length ~/ 7;
+          final week = constraints.maxWidth / weeks;
+          final step = ((labelWidth + LuqaSpacing.sm) / week).ceil();
+          return SizedBox(
+            height: labelHeight,
+            width: double.infinity,
+            child: Stack(
+              children: [
+                for (var index = 0; index < weeks; index += step)
+                  if (index * week + labelWidth <= constraints.maxWidth)
+                    Positioned(
+                      left: index * week,
+                      child: Text(shortDate(days[index * 7].day), style: style),
                     ),
+              ],
             ),
-          ],
-        ],
+          );
+        },
       ),
     );
   }
@@ -409,30 +435,25 @@ class _DayTick extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final emphasised = selected || day.isToday;
-    final color = emphasised
+    // Weekends stand back in the muted ink, which is still readable; fading
+    // them further was not.
+    final color = emphasised || !isWeekend(day.day)
         ? theme.colorScheme.onSurface
         : theme.colorScheme.onSurfaceVariant;
+    final style = theme.textTheme.labelSmall?.copyWith(
+      fontSize: 12,
+      color: color,
+      fontWeight: emphasised ? FontWeight.w800 : FontWeight.w500,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
 
     return Column(
       children: [
-        Text(
-          weekdayInitial(day.day.weekday),
-          textAlign: TextAlign.center,
-          style: theme.textTheme.labelSmall?.copyWith(
-            fontSize: 11,
-            color: isWeekend(day.day) ? color.withValues(alpha: 0.6) : color,
-            fontWeight: emphasised ? FontWeight.w700 : FontWeight.w600,
+        for (final text in [weekdayInitial(day.day.weekday), '${day.day.day}'])
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(text, style: style),
           ),
-        ),
-        Text(
-          '${day.day.day}',
-          textAlign: TextAlign.center,
-          style: theme.textTheme.labelSmall?.copyWith(
-            fontSize: 10,
-            color: color.withValues(alpha: emphasised ? 1 : 0.7),
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
       ],
     );
   }

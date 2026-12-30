@@ -10,11 +10,7 @@ import 'package:luqa/features/people/domain/people_math.dart';
 /// not an overview, and grouping by city means the map never needs clustering
 /// at all. The pin carries a count and opens the list of names.
 class PeopleMap extends StatefulWidget {
-  const PeopleMap({
-    required this.cities,
-    required this.onSelect,
-    super.key,
-  });
+  const PeopleMap({required this.cities, required this.onSelect, super.key});
 
   /// Only cities with a point can be drawn. The rest still exist and are
   /// listed by the screen around this one — a place that lists without pinning
@@ -76,7 +72,8 @@ class _PeopleMapState extends State<PeopleMap> {
           // Nothing on this map rotates, and a stray two-finger twist that
           // leaves north pointing sideways is only ever an accident.
           interactionOptions: const InteractionOptions(
-            flags: InteractiveFlag.drag |
+            flags:
+                InteractiveFlag.drag |
                 InteractiveFlag.pinchZoom |
                 InteractiveFlag.doubleTapZoom,
           ),
@@ -113,9 +110,7 @@ class _PeopleMapState extends State<PeopleMap> {
           // filtered grounds.
           const RichAttributionWidget(
             alignment: AttributionAlignment.bottomRight,
-            attributions: [
-              TextSourceAttribution('OpenStreetMap contributors'),
-            ],
+            attributions: [TextSourceAttribution('OpenStreetMap contributors')],
           ),
         ],
       ),

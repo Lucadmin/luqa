@@ -60,6 +60,33 @@ class ExpenseWrite {
     notes: notes ?? this.notes,
   );
 
+  /// This bill with everyone on it known by the id [idOf] gives them.
+  ///
+  /// Two of the ids can turn out to be one person — somebody added here who the
+  /// server already had, picked alongside themselves. A bill names nobody
+  /// twice, so what the two carried goes onto the one.
+  ExpenseWrite withPeople(String Function(String id) idOf) {
+    final merged = <String, SplitParticipant>{};
+    for (final participant in participants) {
+      final id = idOf(participant.personId);
+      final twin = merged[id];
+      merged[id] = SplitParticipant(
+        personId: id,
+        percentBp: _sum(twin?.percentBp, participant.percentBp),
+        amountCents: _sum(twin?.amountCents, participant.amountCents),
+        gifted: participant.gifted && (twin?.gifted ?? true),
+      );
+    }
+    final payer = paidByPersonId;
+    return copyWith(
+      paidByPersonId: payer == null ? null : idOf(payer),
+      participants: merged.values.toList(growable: false),
+    );
+  }
+
+  static int? _sum(int? a, int? b) =>
+      a == null && b == null ? null : (a ?? 0) + (b ?? 0);
+
   /// The bill as it will be stored, computed here so the screen can show the
   /// row the instant it is saved rather than after a round trip.
   Expense resolve({required String id, required DateTime createdAt}) {

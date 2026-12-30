@@ -50,6 +50,12 @@ class TimeEntry {
   DateTime endOrNow([DateTime? now]) => end ?? now ?? DateTime.now();
 
   Duration get duration => endOrNow().difference(start);
+
+  /// When this timer ended, if it is stopped at [at]. A timer started on a
+  /// machine whose clock runs fast can begin after "now" here, and a block
+  /// that ends before it starts is one the server refuses outright.
+  DateTime endingAt(DateTime at) =>
+      at.isAfter(start) ? at : start.add(const Duration(minutes: 1));
 }
 
 class NewTimeEntry {

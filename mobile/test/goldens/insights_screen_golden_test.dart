@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:luqa/design_system/luqa_segments.dart';
 import 'package:luqa/features/insights/domain/insights_models.dart';
 import 'package:luqa/features/insights/presentation/widgets/rhythm_wall.dart';
 
@@ -47,7 +48,10 @@ void main() {
   testWidgets('Insights over twelve weeks, light', (tester) async {
     await _openInsights(tester, themeMode: ThemeMode.light);
     await tester.tap(
-      find.byKey(ValueKey('insights-span-${InsightsSpan.twelveWeeks.name}')),
+      find.descendant(
+        of: find.byType(LuqaSegments<InsightsSpan>),
+        matching: find.text(InsightsSpan.twelveWeeks.label),
+      ),
     );
     await tester.pumpAndSettle();
     await expectLater(

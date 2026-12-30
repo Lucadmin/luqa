@@ -98,6 +98,20 @@ class LocalFirstGymRepository implements GymRepository {
     unawaited(queue.sync());
   }
 
+  Future<void> _lastSessionWrite = Future<void>.value();
+
+  /// Writes to workouts, one at a time.
+  ///
+  /// Each of them reads the row, changes part of it and puts all of it back.
+  /// An autosave and the button that finishes the workout run within
+  /// milliseconds of each other, and interleaved the later one would put back
+  /// what it read before the earlier one wrote.
+  Future<T> _inOrder<T>(Future<T> Function() write) {
+    final next = _lastSessionWrite.then((_) => write());
+    _lastSessionWrite = next.then((_) {}, onError: (Object _) {});
+    return next;
+  }
+
   @override
   Future<GymSession> createSession({
     String? id,
@@ -126,8 +140,12 @@ class LocalFirstGymRepository implements GymRepository {
   }
 
   @override
-  Future<GymSession> saveSession(String id, GymSessionWrite write) async {
+  Future<GymSession> saveSession(String id, GymSessionWrite write) =>
+      _inOrder(() => _saveSession(id, write));
+
+  Future<GymSession> _saveSession(String id, GymSessionWrite unresolved) async {
     await queue.ready;
+    final write = await _resolveIds(unresolved);
     final base =
         await store.session(id) ??
         GymSession(
@@ -140,7 +158,10 @@ class LocalFirstGymRepository implements GymRepository {
           updatedAt: _now(),
           endedAt: null,
         );
-    final saved = applyWrite(base, await _resolveExercises(write), at: _now());
+    final saved = applyWrite(base, write, at: _now());
+    // The editor's last autosave can arrive after the workout was thrown
+    // away. Writing the row again would undo that.
+    if (await store.isRemoved('gym_session', id)) return saved;
     await _write(
       SaveSession(sessionId: id, write: write, queuedAt: _now()),
       () => store.putSession(saved),
@@ -149,7 +170,10 @@ class LocalFirstGymRepository implements GymRepository {
   }
 
   @override
-  Future<GymSession> endSession(String id, DateTime? endedAt) async {
+  Future<GymSession> endSession(String id, DateTime? endedAt) =>
+      _inOrder(() => _endSession(id, endedAt));
+
+  Future<GymSession> _endSession(String id, DateTime? endedAt) async {
     await queue.ready;
     final session = await store.session(id);
     // Nothing local to finish means nothing local to show for it either; the
@@ -158,17 +182,19 @@ class LocalFirstGymRepository implements GymRepository {
     // Reopening counts as activity, and has to: a workout the idle window just
     // closed would otherwise be closed again the moment it was reopened.
     final ended = session?.copyWith(endedAt: endedAt, updatedAt: _now());
-    await _write(
-      EndSession(
-        sessionId: id,
-        endedAt: endedAt,
-        dateKey: session?.dateKey ?? gymDateKey(_now()),
-        queuedAt: _now(),
-      ),
-      () async {
-        if (ended != null) await store.putSession(ended);
-      },
-    );
+    if (!await store.isRemoved('gym_session', id)) {
+      await _write(
+        EndSession(
+          sessionId: id,
+          endedAt: endedAt,
+          dateKey: session?.dateKey ?? gymDateKey(_now()),
+          queuedAt: _now(),
+        ),
+        () async {
+          if (ended != null) await store.putSession(ended);
+        },
+      );
+    }
     return ended ??
         GymSession(
           id: id,
@@ -183,7 +209,9 @@ class LocalFirstGymRepository implements GymRepository {
   }
 
   @override
-  Future<void> deleteSession(String id) async {
+  Future<void> deleteSession(String id) => _inOrder(() => _deleteSession(id));
+
+  Future<void> _deleteSession(String id) async {
     await queue.ready;
     final session = await store.session(id);
     await _write(
@@ -196,11 +224,16 @@ class LocalFirstGymRepository implements GymRepository {
     );
   }
 
-  /// Repoints anything in the workout at an exercise that has since been
-  /// merged into another.
-  Future<GymSessionWrite> _resolveExercises(GymSessionWrite write) async {
+  /// Repoints the workout at the ids its gym and exercises go by now: an
+  /// exercise may have been merged into another, and a gym this device made up
+  /// may have turned out to be one the server had.
+  ///
+  /// What is queued has to be the resolved write as well as what is stored.
+  /// The server refuses a workout at a gym it does not know, all of it.
+  Future<GymSessionWrite> _resolveIds(GymSessionWrite write) async {
+    final locationId = await store.resolve('gym_location', write.locationId);
     final exercises = <GymExerciseWrite>[];
-    var changed = false;
+    var changed = locationId != write.locationId;
     for (final exercise in write.exercises) {
       final resolved = await store.resolve('gym_exercise', exercise.exerciseId);
       if (resolved != exercise.exerciseId) changed = true;
@@ -216,7 +249,7 @@ class LocalFirstGymRepository implements GymRepository {
     if (!changed) return write;
     return GymSessionWrite(
       dateKey: write.dateKey,
-      locationId: write.locationId,
+      locationId: locationId,
       notes: write.notes,
       exercises: exercises,
     );
@@ -233,7 +266,16 @@ class LocalFirstGymRepository implements GymRepository {
     // A gym is identified by its code, so re-adding one this device knows is
     // the same gym rather than a second row for the server to merge.
     for (final existing in await store.locations()) {
-      if (existing.code.toLowerCase() == code.toLowerCase()) return existing;
+      if (existing.code.toLowerCase() != code.toLowerCase()) continue;
+      if (!existing.archived) return existing;
+      // Adding one that was archived is asking for it back. Answering with
+      // the hidden row would look like the button had done nothing.
+      return updateLocation(
+        id: existing.id,
+        name: name,
+        colorValue: colorValue == 0 ? null : colorValue,
+        archived: false,
+      );
     }
 
     final location = GymLocation(
@@ -260,8 +302,11 @@ class LocalFirstGymRepository implements GymRepository {
     bool? archived,
   }) async {
     await queue.ready;
+    // The screen may be holding the id this device made up, from before the
+    // server answered with the one it already had.
+    final locationId = await store.resolve('gym_location', id) ?? id;
     final mutation = UpdateLocation(
-      locationId: id,
+      locationId: locationId,
       name: name,
       code: code,
       colorValue: colorValue,
@@ -271,12 +316,12 @@ class LocalFirstGymRepository implements GymRepository {
 
     GymLocation? existing;
     for (final location in await store.locations()) {
-      if (location.id == id) existing = location;
+      if (location.id == locationId) existing = location;
     }
     final updated = mutation.applyTo(
       existing ??
           GymLocation(
-            id: id,
+            id: locationId,
             code: code ?? '',
             name: name ?? '',
             colorValue: colorValue ?? _fallbackColor,
@@ -366,10 +411,15 @@ class LocalFirstGymRepository implements GymRepository {
     );
     // Recorded before the pull, so a workout being written right now resolves
     // the retired id rather than referring to an exercise about to vanish.
-    await store.recordMerge(sourceExerciseId, target.id);
+    await store.applyMerge(sourceExerciseId, target.id);
     // The sessions that pointed at the loser now point at the winner, and the
     // loser is tombstoned — both of which the next delta carries.
-    await sync.pull();
+    try {
+      await sync.pull();
+    } on Object {
+      // The merge itself is done, here and there. Failing now would report it
+      // as not having happened, and a second attempt finds no source left.
+    }
     return target;
   }
 }

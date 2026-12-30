@@ -2,10 +2,11 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:luqa/core/network/network_failure.dart';
+import 'package:luqa/features/habits/application/habits_controller.dart'
+    show habitsClockProvider;
 import 'package:luqa/features/insights/domain/insights_math.dart';
 import 'package:luqa/features/insights/domain/insights_models.dart';
 import 'package:luqa/features/today/application/sync_engine.dart';
-import 'package:luqa/features/today/application/timeline_controller.dart';
 import 'package:luqa/features/today/data/today_providers.dart';
 import 'package:luqa/features/today/data/today_repository.dart';
 import 'package:luqa/features/today/domain/timeline_geometry.dart';
@@ -14,6 +15,19 @@ final insightsControllerProvider =
     NotifierProvider.autoDispose<InsightsController, InsightsState>(
       InsightsController.new,
     );
+
+/// Whether the wall still has to say that its columns can be tapped. Kept for
+/// as long as the app runs, so it is said on the first visit only.
+final insightsDayHintProvider = NotifierProvider<InsightsDayHint, bool>(
+  InsightsDayHint.new,
+);
+
+class InsightsDayHint extends Notifier<bool> {
+  @override
+  bool build() => true;
+
+  void dismiss() => state = false;
+}
 
 class InsightsState {
   const InsightsState({
@@ -105,8 +119,10 @@ class InsightsController extends Notifier<InsightsState> {
   }
 
   Future<void> _load({bool pull = false}) async {
+    if (!ref.mounted) return;
     final generation = ++_generation;
-    final now = ref.read(currentTimeProvider);
+    // Asked for afresh, or a timer started since launch would not have begun.
+    final now = ref.read(habitsClockProvider)();
     // The week start and the day cutoff are the account's, and both still
     // come from the same constants the timeline uses rather than from the
     // settings the sync already carries. Insights follows the timeline here on
@@ -126,21 +142,25 @@ class InsightsController extends Notifier<InsightsState> {
     try {
       final categories = await _repository.loadCategories();
       final window = await _repository.loadWindow(windowFrom, windowTo);
-      if (!ref.mounted || generation != _generation) return;
-      state = state.copyWith(
-        report: buildInsightsReport(
-          span: state.span,
-          from: range.from,
-          to: range.to,
-          entries: window.entries,
-          sleep: window.sleep,
-          categories: categories,
-          now: now,
-        ),
-        isLoading: false,
-        isOffline: false,
-        clearError: true,
-      );
+      if (!ref.mounted) return;
+      // Overtaken by a newer read, which publishes instead. A catch-up this
+      // one was asked for still has to happen.
+      if (generation == _generation) {
+        state = state.copyWith(
+          report: buildInsightsReport(
+            span: state.span,
+            from: range.from,
+            to: range.to,
+            entries: window.entries,
+            sleep: window.sleep,
+            categories: categories,
+            now: now,
+          ),
+          isLoading: false,
+          isOffline: false,
+          clearError: true,
+        );
+      }
     } on Object catch (error) {
       if (!ref.mounted || generation != _generation) return;
       state = state.copyWith(
@@ -154,25 +174,23 @@ class InsightsController extends Notifier<InsightsState> {
       return;
     }
 
-    if (!pull) return;
+    if (!pull || !ref.mounted) return;
 
     // Catching up happens behind a screen that is already correct. Not
     // reaching the server is a status rather than an error: it only means
     // nothing newer arrived.
     final local = ref.read(localFirstTodayRepositoryProvider);
     if (local == null) {
-      if (ref.mounted && generation == _generation) {
-        state = state.copyWith(isRefreshing: false);
-      }
+      state = state.copyWith(isRefreshing: false);
       return;
     }
     try {
       await local.pull();
-      if (!ref.mounted || generation != _generation) return;
+      if (!ref.mounted) return;
       state = state.copyWith(isRefreshing: false, isOffline: false);
       await _load();
     } on Object {
-      if (!ref.mounted || generation != _generation) return;
+      if (!ref.mounted) return;
       state = state.copyWith(isRefreshing: false, isOffline: true);
     }
   }
@@ -184,6 +202,12 @@ class InsightsController extends Notifier<InsightsState> {
     state = state.copyWith(isRefreshing: true, isOffline: false);
     await _load(pull: true);
   }
+
+  /// Reads the device's rows again, without asking the server.
+  ///
+  /// The tab stays alive while another one is on screen, and nothing written
+  /// there without a signal would otherwise reach it.
+  Future<void> reload() => _load();
 
   /// Changing the span keeps you looking at the present rather than at
   /// whatever twelve-week block the week you were on happened to sit in.

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:luqa/core/storage/luqa_store.dart';
 import 'package:luqa/features/money/domain/money_models.dart';
@@ -204,6 +205,11 @@ class MoneyLocalStore {
 
     for (final row in expenseRows) {
       final expense = _expenseFromRow(row, shares[row['id']] ?? const []);
+      final theyPaid = expense.paidByPersonId == personId;
+      // Somebody else fronted this one, so what they owe on it is between the
+      // two of them. It never touched the balance and is no evidence for it.
+      if (!theyPaid && expense.paidByPersonId != null) continue;
+      if (theyPaid && expense.myShareCents == 0) continue;
       ExpenseShare? theirs;
       for (final share in expense.shares) {
         if (share.personId == personId) theirs = share;
@@ -211,7 +217,7 @@ class MoneyLocalStore {
 
       // The same rule the balance uses: when they paid, only the user's own
       // slice is between the two of them.
-      final delta = expense.paidByPersonId == personId
+      final delta = theyPaid
           ? -expense.myShareCents
           : (theirs?.gifted ?? false)
           ? 0
@@ -223,10 +229,10 @@ class MoneyLocalStore {
           dateKey: expense.dateKey,
           title: expense.title,
           deltaCents: delta,
-          shareCents: expense.paidByPersonId == personId
+          shareCents: theyPaid
               ? expense.myShareCents
               : theirs?.amountCents ?? 0,
-          gifted: theirs?.gifted ?? false,
+          gifted: !theyPaid && (theirs?.gifted ?? false),
           amountCents: expense.amountCents,
           paidByPersonId: expense.paidByPersonId,
           direction: null,
@@ -247,7 +253,9 @@ class MoneyLocalStore {
         LedgerItem(
           id: settlement.id,
           dateKey: settlement.dateKey,
-          title: settlement.direction == SettlementDirection.toMe
+          title: settlement.notes.isNotEmpty
+              ? settlement.notes
+              : settlement.direction == SettlementDirection.toMe
               ? 'Paid you back'
               : 'You paid them',
           deltaCents: settlement.deltaCents,
@@ -502,14 +510,46 @@ class MoneyLocalStore {
 
   /// Hides a row the user deleted. It stays until the server confirms, so a
   /// delta that has not caught up cannot bring it back.
+  ///
+  /// Somebody who has been on a bill is archived instead, which is what the
+  /// server will do: hiding them would take their balance out of the headline
+  /// and leave their bills naming nobody.
   Future<void> remove(String table, String id, {DatabaseExecutor? txn}) async {
     final db = txn ?? await _db;
+    final archives = table == 'person' && await _hasHistory(db, id);
     await db.update(
       table,
-      {'removed': 1, 'pending': 1},
+      archives ? {'archived': 1, 'pending': 1} : {'removed': 1, 'pending': 1},
       where: 'namespace = ? AND id = ?',
       whereArgs: [namespace, id],
     );
+  }
+
+  Future<bool> _hasHistory(DatabaseExecutor db, String personId) async {
+    final rows = await db.rawQuery(
+      'SELECT 1 FROM money_expense e WHERE e.namespace = ? AND e.removed = 0 '
+      'AND (e.paid_by = ? OR EXISTS (SELECT 1 FROM money_expense_share s '
+      'WHERE s.namespace = e.namespace AND s.expense_id = e.id '
+      'AND s.person_id = ?)) '
+      'UNION ALL SELECT 1 FROM money_settlement '
+      'WHERE namespace = ? AND person_id = ? AND removed = 0 LIMIT 1',
+      [namespace, personId, personId, namespace, personId],
+    );
+    return rows.isNotEmpty;
+  }
+
+  /// The server has confirmed a deletion. A row that was hidden is dropped; one
+  /// that was only archived is handed back to the delta feed.
+  Future<void> confirmRemoved(String table, String id) async {
+    final db = await _db;
+    final hidden = await db.query(
+      table,
+      columns: ['id'],
+      where: 'namespace = ? AND id = ? AND removed = 1',
+      whereArgs: [namespace, id],
+    );
+    if (hidden.isEmpty) return settle(table, id);
+    await forget(table, id);
   }
 
   /// Forgets a row outright, for one created and deleted before it ever
@@ -553,8 +593,24 @@ class MoneyLocalStore {
     );
   }
 
+  /// Stops protecting a row whose change the server refused, so the next delta
+  /// that carries it can put the server's copy back.
+  Future<void> release(String table, String id) async {
+    final db = await _db;
+    await db.update(
+      table,
+      {'pending': 0, 'removed': 0},
+      where: 'namespace = ? AND id = ?',
+      whereArgs: [namespace, id],
+    );
+  }
+
   /// Renames a row the server gave a different id to — a person it matched by
   /// name, say. Everything pointing at the old id follows it.
+  ///
+  /// The row it was matched to may already be here: a pull can bring it in
+  /// before the create that finds out about it is sent. The invented row then
+  /// has nothing to add, and only what pointed at it moves across.
   Future<void> remapId(String table, String from, String to) async {
     await _store.recordRemap(
       namespace: namespace,
@@ -564,12 +620,33 @@ class MoneyLocalStore {
     );
     final db = await _db;
     await db.transaction((txn) async {
-      await txn.update(
+      final known = await txn.query(
         table,
-        {'id': to},
+        columns: ['id'],
         where: 'namespace = ? AND id = ?',
-        whereArgs: [namespace, from],
+        whereArgs: [namespace, to],
       );
+      if (known.isEmpty) {
+        await txn.update(
+          table,
+          {'id': to},
+          where: 'namespace = ? AND id = ?',
+          whereArgs: [namespace, from],
+        );
+      } else {
+        await txn.delete(
+          table,
+          where: 'namespace = ? AND id = ?',
+          whereArgs: [namespace, from],
+        );
+        if (table == 'money_group') {
+          await txn.delete(
+            'money_group_member',
+            where: 'namespace = ? AND group_id = ?',
+            whereArgs: [namespace, from],
+          );
+        }
+      }
       if (table == 'person') {
         final peopleWithConnections = await txn.query(
           'person',
@@ -616,6 +693,8 @@ class MoneyLocalStore {
             {ref.$2: to},
             where: 'namespace = ? AND ${ref.$2} = ?',
             whereArgs: [namespace, from],
+            // One bill or group can hold both ids of what is one person.
+            conflictAlgorithm: ConflictAlgorithm.replace,
           );
         }
         await txn.update(
@@ -775,18 +854,28 @@ class MoneyLocalStore {
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
+  /// Has a collection sync from the beginning again.
+  Future<void> clearCursor(String collection) async {
+    final db = await _db;
+    await db.delete(
+      'sync_cursor',
+      where: 'namespace = ? AND collection = ?',
+      whereArgs: [namespace, collection],
+    );
+  }
+
   /// The account's currency, as the last sync reported it.
   ///
   /// Kept here because the money screen is rendered entirely from this device
   /// now, and it cannot format an amount without knowing what the amount is
   /// in. Defaults to euros until a sync says otherwise.
-  Future<String> get currency async =>
-      await _store.readDocument(
-        namespace: namespace,
-        collection: 'money',
-        key: 'currency',
-      ) ??
-      'EUR';
+  Future<String> get currency async => await _syncedCurrency ?? 'EUR';
+
+  Future<String?> get _syncedCurrency => _store.readDocument(
+    namespace: namespace,
+    collection: 'money',
+    key: 'currency',
+  );
 
   Future<void> setCurrency(String value) => _store.writeDocument(
     namespace: namespace,
@@ -795,19 +884,12 @@ class MoneyLocalStore {
     value: value,
   );
 
-  /// True when this device has never completed a sync, so a screen knows the
-  /// difference between "nothing yet" and "nothing at all".
-  Future<bool> get isEmpty async {
-    final db = await _db;
-    final rows = await db.query(
-      'sync_cursor',
-      columns: ['collection'],
-      where: 'namespace = ?',
-      whereArgs: [namespace],
-      limit: 1,
-    );
-    return rows.isEmpty;
-  }
+  /// True when the server has never answered this device about money, so a
+  /// screen knows the difference between "nothing yet" and "nothing at all".
+  ///
+  /// Told by the currency, which every answer carries. The cursors cannot say:
+  /// the other features keep theirs in the same table.
+  Future<bool> get isEmpty async => await _syncedCurrency == null;
 
   // ------------------------------------------------------------- internals
 
@@ -993,10 +1075,14 @@ class MoneyLocalStore {
       whereArgs: [namespace],
       orderBy: 'ord ASC, name ASC',
     );
-    final members = await db.query(
-      'money_group_member',
-      where: 'namespace = ?',
-      whereArgs: [namespace],
+    // Only members who are still somebody. Deleting a person takes them out of
+    // their groups on the server without the groups themselves changing, so no
+    // delta says so, and a group saved with them still in it is refused.
+    final members = await db.rawQuery(
+      'SELECT m.* FROM money_group_member m JOIN person p '
+      'ON p.namespace = m.namespace AND p.id = m.person_id AND p.removed = 0 '
+      'WHERE m.namespace = ? ORDER BY m.rowid',
+      [namespace],
     );
     final byGroup = <String, List<String>>{};
     for (final member in members) {
@@ -1018,17 +1104,31 @@ class MoneyLocalStore {
     ];
   }
 
+  static const _maxIdsPerQuery = 500;
+
   Future<Map<String, List<ExpenseShare>>> _sharesFor(
     DatabaseExecutor db,
     List<String> expenseIds,
   ) async {
-    if (expenseIds.isEmpty) return const {};
-    final placeholders = List.filled(expenseIds.length, '?').join(',');
-    final rows = await db.rawQuery(
-      'SELECT * FROM money_expense_share WHERE namespace = ? '
-      'AND expense_id IN ($placeholders)',
-      [namespace, ...expenseIds],
-    );
+    // In batches: a query may only carry so many ids, and on an older Android
+    // that is 999 — a few years of bills.
+    final rows = <Map<String, Object?>>[];
+    for (var i = 0; i < expenseIds.length; i += _maxIdsPerQuery) {
+      final batch = expenseIds.sublist(
+        i,
+        min(i + _maxIdsPerQuery, expenseIds.length),
+      );
+      rows.addAll(
+        await db.rawQuery(
+          'SELECT * FROM money_expense_share WHERE namespace = ? '
+          'AND expense_id IN (${List.filled(batch.length, '?').join(',')}) '
+          // As they were saved. The order decides who absorbs the odd cent, so
+          // reopening a bill in another one would move it.
+          'ORDER BY rowid',
+          [namespace, ...batch],
+        ),
+      );
+    }
     final byExpense = <String, List<ExpenseShare>>{};
     for (final row in rows) {
       byExpense

@@ -85,7 +85,11 @@ class _Swatch extends StatelessWidget {
                 ),
               ),
               child: selected
-                  ? const Icon(Icons.check_rounded, size: 16, color: Colors.white)
+                  ? const Icon(
+                      Icons.check_rounded,
+                      size: 16,
+                      color: Colors.white,
+                    )
                   : null,
             ),
           ),
@@ -98,7 +102,16 @@ class _Swatch extends StatelessWidget {
 /// A short, deliberately opinionated set. A full emoji keyboard here would be
 /// a decision to make rather than a mark to pick.
 const _glyphs = <String>[
-  '🧡', '🏠', '✈️', '🍕', '🎉', '🐈', '🎮', '☕️', '🚗', '🎓',
+  '🧡',
+  '🏠',
+  '✈️',
+  '🍕',
+  '🎉',
+  '🐈',
+  '🎮',
+  '☕️',
+  '🚗',
+  '🎓',
 ];
 
 class IdentityEmojiPicker extends StatelessWidget {
